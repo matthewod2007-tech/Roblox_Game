@@ -249,6 +249,7 @@ $remoteDefinitions = @(
     @{ Name = "EquipUpgrade";     Class = "RemoteFunction" },
     @{ Name = "BuyCar";           Class = "RemoteFunction" },
     @{ Name = "SelectCar";        Class = "RemoteFunction" },
+    @{ Name = "SellCar";          Class = "RemoteFunction" },
     @{ Name = "UpdateCosmetics";  Class = "RemoteFunction" },
     @{ Name = "UpdateTuning";     Class = "RemoteFunction" },
     @{ Name = "SubmitRaceResult"; Class = "RemoteFunction" }

@@ -1,7 +1,9 @@
 --!strict
 -- CarBuilder.luau
--- Builds stylized 2.5D voxel/pixel-inspired 3D cars facing +X with dynamic upgrades,
--- rotating wheels with visible spokes, headlights, taillights, tire smoke, and exhaust/NOS flames.
+-- Builds stylized 2.5D voxel/pixel-inspired 3D cars facing +X across 9 distinct body styles
+-- (Hatch, Coupe, Muscle, Supercar, Wagon, Truck, Roadster, JDM_Widebody, ProMod)
+-- with dynamic performance visuals, liveries, neon underglow, tire lettering, rotating spoked wheels,
+-- launch squat, tire smoke, and scaled exhaust/NOS flames.
 
 local GameConfig = require(script.Parent.GameConfig)
 
@@ -15,6 +17,11 @@ export type CarVisualConfig = {
 	RideHeight: number?,
 	TurboVisual: string?, -- "None" | "Intercooler" | "Blower"
 	TireVisual: string?, -- "Street" | "Sport" | "Slick" | "ProSlick"
+	ExhaustFlameScale: number?, -- 1.0 .. 1.9 from Exhaust upgrade
+	Livery: string?, -- "none" | "racing_stripes" | "side_bolt" | "two_tone" | "carbon_hood" | "apex_checker"
+	UnderglowEnabled: boolean?,
+	UnderglowColor: { number }?,
+	TireLettering: string?, -- "none" | "white" | "yellow" | "red"
 }
 
 export type CarRig = {
@@ -62,7 +69,7 @@ local function makePart(
 	return p
 end
 
--- Silhouettes for the 4 distinct car body styles (all facing +X, centered around X=0, Y above wheel axle)
+-- 9 distinct voxel car body silhouettes (all facing +X, centered around X=0)
 local BODY_PRESETS = {
 	Hatch = {
 		Length = 13.6,
@@ -112,18 +119,87 @@ local BODY_PRESETS = {
 		HoodHeight = 0.25,
 		WheelRadius = 1.55,
 	},
+	Wagon = {
+		Length = 15.8,
+		Width = 6.4,
+		WheelBase = 5.0,
+		LowerHeight = 1.95,
+		CabinLen = 9.2,
+		CabinHeight = 1.85,
+		CabinOffsetX = -2.1,
+		HoodLen = 4.6,
+		HoodHeight = 0.45,
+		WheelRadius = 1.5,
+	},
+	Truck = {
+		Length = 16.2,
+		Width = 6.7,
+		WheelBase = 5.2,
+		LowerHeight = 2.15,
+		CabinLen = 4.6,
+		CabinHeight = 2.1,
+		CabinOffsetX = 1.1,
+		HoodLen = 4.4,
+		HoodHeight = 0.55,
+		WheelRadius = 1.62,
+	},
+	Roadster = {
+		Length = 13.8,
+		Width = 6.3,
+		WheelBase = 4.5,
+		LowerHeight = 1.62,
+		CabinLen = 4.2,
+		CabinHeight = 1.15,
+		CabinOffsetX = -0.8,
+		HoodLen = 5.2,
+		HoodHeight = 0.32,
+		WheelRadius = 1.42,
+	},
+	JDM_Widebody = {
+		Length = 15.6,
+		Width = 7.2,
+		WheelBase = 4.9,
+		LowerHeight = 1.78,
+		CabinLen = 5.9,
+		CabinHeight = 1.52,
+		CabinOffsetX = -0.75,
+		HoodLen = 5.5,
+		HoodHeight = 0.42,
+		WheelRadius = 1.52,
+	},
+	ProMod = {
+		Length = 18.8,
+		Width = 6.9,
+		WheelBase = 6.4,
+		LowerHeight = 1.42,
+		CabinLen = 4.6,
+		CabinHeight = 1.18,
+		CabinOffsetX = -2.2,
+		HoodLen = 8.4,
+		HoodHeight = 0.35,
+		WheelRadius = 1.45,
+	},
+}
+
+local LETTERING_COLORS = {
+	white = Color3.fromRGB(244, 246, 250),
+	yellow = Color3.fromRGB(255, 212, 55),
+	red = Color3.fromRGB(238, 62, 68),
 }
 
 function CarBuilder.Build(config: CarVisualConfig, parent: Instance): CarRig
 	local carDef = GameConfig.GetCarById(config.CarId)
-	local preset = BODY_PRESETS[carDef.Style] or BODY_PRESETS.Coupe
+	local style = carDef.Style or "Coupe"
+	local preset = BODY_PRESETS[style] or BODY_PRESETS.Coupe
 
 	local paintColor = rgb(config.Paint, rgb(carDef.DefaultColor, Color3.fromRGB(220, 50, 50)))
 	local rimColor = rgb(config.RimColor, Color3.fromRGB(210, 215, 220))
 	local darkTrim = Color3.fromRGB(28, 30, 36)
+	local carbonColor = Color3.fromRGB(36, 39, 46)
 	local glassColor = Color3.fromRGB(38, 52, 70)
 	local chromeColor = Color3.fromRGB(215, 222, 232)
-	local rideHeight = math.clamp(config.RideHeight or 0, -0.45, 0.35)
+	local rideHeight = math.clamp(config.RideHeight or 0, -0.75, 0.55)
+	local livery = config.Livery or "none"
 
 	local model = Instance.new("Model")
 	model.Name = "Car_" .. carDef.Id
@@ -153,65 +229,149 @@ function CarBuilder.Build(config: CarVisualConfig, parent: Instance): CarRig
 	local W = preset.Width
 	local lowerH = preset.LowerHeight
 	local baseY = preset.WheelRadius + 0.35 + rideHeight
+	local deckY = baseY + lowerH
 
 	-- Main lower chassis body
 	addBody("MainBody", Vector3.new(L, lowerH, W), CFrame.new(0, baseY + lowerH * 0.5, 0), paintColor)
 
 	-- Side skirts / dark pixel rocker trim
-	addBody("RockerTrim", Vector3.new(L * 0.92, 0.38, W + 0.12), CFrame.new(0, baseY + 0.15, 0), darkTrim)
+	addBody("RockerTrim", Vector3.new(L * 0.92, 0.38, W + 0.14), CFrame.new(0, baseY + 0.15, 0), darkTrim)
 
 	-- Front & Rear Bumpers
 	addBody("FrontBumper", Vector3.new(0.75, lowerH * 0.62, W + 0.14), CFrame.new(L * 0.5 + 0.22, baseY + lowerH * 0.32, 0), darkTrim)
-	addBody("FrontLip", Vector3.new(0.95, 0.28, W + 0.24), CFrame.new(L * 0.5 + 0.35, baseY + 0.05, 0), Color3.fromRGB(22, 24, 28))
+	addBody("FrontLip", Vector3.new(1.05, 0.28, W + 0.28), CFrame.new(L * 0.5 + 0.38, baseY + 0.05, 0), Color3.fromRGB(22, 24, 28))
 	addBody("RearBumper", Vector3.new(0.65, lowerH * 0.58, W + 0.14), CFrame.new(-L * 0.5 - 0.18, baseY + lowerH * 0.30, 0), darkTrim)
 
-	-- Cabin / Roof
-	local cabY = baseY + lowerH + preset.CabinHeight * 0.5
-	addBody("Cabin", Vector3.new(preset.CabinLen, preset.CabinHeight, W - 0.65), CFrame.new(preset.CabinOffsetX, cabY, 0), paintColor)
-	-- Side windows (pixel inset effect on both +Z and -Z sides)
-	addBody(
-		"SideGlass",
-		Vector3.new(preset.CabinLen - 1.0, preset.CabinHeight - 0.42, W - 0.48),
-		CFrame.new(preset.CabinOffsetX, cabY - 0.05, 0),
-		glassColor,
-		Enum.Material.Glass,
-		nil,
-		0.15
-	)
-	-- Front & Rear windshield
-	addBody(
-		"Windshields",
-		Vector3.new(preset.CabinLen + 0.14, preset.CabinHeight - 0.44, W - 1.15),
-		CFrame.new(preset.CabinOffsetX, cabY - 0.06, 0),
-		glassColor,
-		Enum.Material.Glass,
-		nil,
-		0.15
-	)
+	-- Cabin / Roof (style-specific!)
+	local cabY = deckY + preset.CabinHeight * 0.5
+	if style == "Roadster" then
+		-- Open-top cockpit: angled windshield + twin bucket seats + roll hoops!
+		local wsX = preset.CabinOffsetX + preset.CabinLen * 0.45
+		addBody("RoadsterWindshieldFrame", Vector3.new(0.32, 1.35, W - 0.7), CFrame.new(wsX, deckY + 0.65, 0) * CFrame.Angles(0, 0, math.rad(28)), darkTrim)
+		addBody("RoadsterWindshieldGlass", Vector3.new(0.22, 1.15, W - 1.0), CFrame.new(wsX - 0.03, deckY + 0.65, 0) * CFrame.Angles(0, 0, math.rad(28)), glassColor, Enum.Material.Glass, nil, 0.2)
+		addBody("CockpitTub", Vector3.new(preset.CabinLen * 0.85, 0.32, W - 1.1), CFrame.new(preset.CabinOffsetX - 0.15, deckY + 0.08, 0), Color3.fromRGB(26, 28, 34))
+		addBody("SeatL", Vector3.new(1.0, 1.1, 1.5), CFrame.new(preset.CabinOffsetX - 0.9, deckY + 0.55, W * 0.22), Color3.fromRGB(165, 36, 42))
+		addBody("SeatR", Vector3.new(1.0, 1.1, 1.5), CFrame.new(preset.CabinOffsetX - 0.9, deckY + 0.55, -W * 0.22), Color3.fromRGB(165, 36, 42))
+		addBody("RollHoopL", Vector3.new(0.32, 0.85, 1.1), CFrame.new(preset.CabinOffsetX - 1.55, deckY + 0.75, W * 0.22), chromeColor, Enum.Material.Metal)
+		addBody("RollHoopR", Vector3.new(0.32, 0.85, 1.1), CFrame.new(preset.CabinOffsetX - 1.55, deckY + 0.75, -W * 0.22), chromeColor, Enum.Material.Metal)
+	else
+		local roofColor = if livery == "two_tone" then darkTrim else paintColor
+		addBody("Cabin", Vector3.new(preset.CabinLen, preset.CabinHeight, W - 0.65), CFrame.new(preset.CabinOffsetX, cabY, 0), roofColor)
+		addBody(
+			"SideGlass",
+			Vector3.new(preset.CabinLen - 1.0, preset.CabinHeight - 0.42, W - 0.48),
+			CFrame.new(preset.CabinOffsetX, cabY - 0.05, 0),
+			glassColor,
+			Enum.Material.Glass,
+			nil,
+			0.15
+		)
+		addBody(
+			"Windshields",
+			Vector3.new(preset.CabinLen + 0.14, preset.CabinHeight - 0.44, W - 1.15),
+			CFrame.new(preset.CabinOffsetX, cabY - 0.06, 0),
+			glassColor,
+			Enum.Material.Glass,
+			nil,
+			0.15
+		)
+	end
 
-	-- Hood accent / power bulge
+	-- Style-specific body details!
+	if style == "Truck" then
+		-- Recessed pickup truck bed with bed rails & dark tonneau floor
+		local bedLen = 6.2
+		local bedX = -L * 0.5 + bedLen * 0.5 + 0.35
+		addBody("TruckBedFloor", Vector3.new(bedLen, 0.26, W - 0.9), CFrame.new(bedX, deckY + 0.05, 0), Color3.fromRGB(28, 30, 34), Enum.Material.DiamondPlate)
+		addBody("TruckBedWallL", Vector3.new(bedLen, 0.65, 0.42), CFrame.new(bedX, deckY + 0.32, W * 0.5 - 0.25), paintColor)
+		addBody("TruckBedWallR", Vector3.new(bedLen, 0.65, 0.42), CFrame.new(bedX, deckY + 0.32, -(W * 0.5 - 0.25)), paintColor)
+		addBody("TruckTailgate", Vector3.new(0.42, 0.65, W - 0.1), CFrame.new(-L * 0.5 + 0.25, deckY + 0.32, 0), paintColor)
+		addBody("TruckRollBar", Vector3.new(0.42, 1.85, W - 1.1), CFrame.new(bedX + bedLen * 0.45, deckY + 0.95, 0), darkTrim, Enum.Material.Metal)
+	elseif style == "Wagon" then
+		-- Sport roof rails + rear hatch glass accent
+		addBody("RoofRailL", Vector3.new(preset.CabinLen - 1.2, 0.24, 0.24), CFrame.new(preset.CabinOffsetX, deckY + preset.CabinHeight + 0.14, W * 0.36), chromeColor, Enum.Material.Metal)
+		addBody("RoofRailR", Vector3.new(preset.CabinLen - 1.2, 0.24, 0.24), CFrame.new(preset.CabinOffsetX, deckY + preset.CabinHeight + 0.14, -W * 0.36), chromeColor, Enum.Material.Metal)
+		addBody("WagonRoofLip", Vector3.new(0.85, 0.22, W - 0.7), CFrame.new(preset.CabinOffsetX - preset.CabinLen * 0.5 - 0.25, deckY + preset.CabinHeight - 0.08, 0), darkTrim)
+	elseif style == "JDM_Widebody" then
+		-- Bolt-on widebody fender flares, aggressive front canards, & rear diffuser
+		for _, fx in ipairs({ preset.WheelBase, -preset.WheelBase }) do
+			addBody("FlareL_" .. math.floor(fx), Vector3.new(3.9, 1.35, 0.48), CFrame.new(fx, baseY + lowerH * 0.48, W * 0.5 + 0.18), paintColor)
+			addBody("FlareR_" .. math.floor(fx), Vector3.new(3.9, 1.35, 0.48), CFrame.new(fx, baseY + lowerH * 0.48, -(W * 0.5 + 0.18)), paintColor)
+		end
+		addBody("FrontSplitter", Vector3.new(1.5, 0.18, W + 0.7), CFrame.new(L * 0.5 + 0.55, baseY - 0.02, 0), carbonColor)
+		addBody("RearDiffuser", Vector3.new(0.9, 0.65, W - 0.6), CFrame.new(-L * 0.5 - 0.25, baseY + 0.25, 0), carbonColor)
+	elseif style == "ProMod" then
+		-- Extended funny-car/Pro-Mod nose cone, built-in dual parachutes, long wheelie bars, & side zoomie pipes!
+		addBody("ProModNose", Vector3.new(3.2, lowerH * 0.58, W - 0.5), CFrame.new(L * 0.5 + 1.1, baseY + lowerH * 0.32, 0), paintColor)
+		addBody("ProModSplitter", Vector3.new(2.2, 0.16, W + 0.3), CFrame.new(L * 0.5 + 1.8, baseY - 0.02, 0), carbonColor)
+		addBody("ZoomiePipesL", Vector3.new(2.6, 0.52, 0.48), CFrame.new(preset.WheelBase - 1.6, baseY + 0.45, W * 0.5 + 0.22), chromeColor, Enum.Material.Metal)
+		addBody("ZoomiePipesR", Vector3.new(2.6, 0.52, 0.48), CFrame.new(preset.WheelBase - 1.6, baseY + 0.45, -(W * 0.5 + 0.22)), chromeColor, Enum.Material.Metal)
+		addBody("ProModWheelieBarL", Vector3.new(4.8, 0.2, 0.24), CFrame.new(-L * 0.5 - 2.4, baseY - 0.15, W * 0.24), chromeColor, Enum.Material.Metal)
+		addBody("ProModWheelieBarR", Vector3.new(4.8, 0.2, 0.24), CFrame.new(-L * 0.5 - 2.4, baseY - 0.15, -W * 0.24), chromeColor, Enum.Material.Metal)
+		addBody("ProModChuteL", Vector3.new(0.95, 0.9, 1.0), CFrame.new(-L * 0.5 - 0.72, baseY + 0.85, 0.85), Color3.fromRGB(230, 48, 52))
+		addBody("ProModChuteR", Vector3.new(0.95, 0.9, 1.0), CFrame.new(-L * 0.5 - 0.72, baseY + 0.85, -0.85), Color3.fromRGB(230, 48, 52))
+	end
+
+	-- Hood accent / power bulge (carbon if carbon_hood livery!)
 	local hoodX = preset.CabinOffsetX + preset.CabinLen * 0.5 + preset.HoodLen * 0.42
+	local hoodColor = if livery == "carbon_hood" then carbonColor else paintColor
 	addBody(
 		"HoodBulge",
 		Vector3.new(preset.HoodLen * 0.85, preset.HoodHeight, W * 0.66),
-		CFrame.new(math.min(L * 0.5 - preset.HoodLen * 0.45, hoodX), baseY + lowerH + preset.HoodHeight * 0.32, 0),
-		paintColor
+		CFrame.new(math.min(L * 0.5 - preset.HoodLen * 0.45, hoodX), deckY + preset.HoodHeight * 0.32, 0),
+		hoodColor
 	)
+
+	-- Liveries & racing stripes!
+	local stripeColor = Color3.fromRGB(246, 248, 255)
+	if livery == "racing_stripes" then
+		addBody("RaceStripeL", Vector3.new(L * 0.96, 0.08, 0.75), CFrame.new(0, deckY + 0.04, 0.95), stripeColor)
+		addBody("RaceStripeR", Vector3.new(L * 0.96, 0.08, 0.75), CFrame.new(0, deckY + 0.04, -0.95), stripeColor)
+		if style ~= "Roadster" then
+			addBody("RoofStripeL", Vector3.new(preset.CabinLen - 0.2, 0.08, 0.75), CFrame.new(preset.CabinOffsetX, deckY + preset.CabinHeight + 0.04, 0.95), stripeColor)
+			addBody("RoofStripeR", Vector3.new(preset.CabinLen - 0.2, 0.08, 0.75), CFrame.new(preset.CabinOffsetX, deckY + preset.CabinHeight + 0.04, -0.95), stripeColor)
+		end
+	elseif livery == "side_bolt" then
+		addBody("SideAccentMain", Vector3.new(L * 0.86, 0.48, W + 0.14), CFrame.new(-0.1, baseY + lowerH * 0.52, 0), Color3.fromRGB(255, 208, 45))
+		addBody("SideAccentSlash", Vector3.new(2.2, 1.05, W + 0.18), CFrame.new(-1.8, baseY + lowerH * 0.56, 0) * CFrame.Angles(0, 0, math.rad(28)), stripeColor)
+	elseif livery == "two_tone" then
+		addBody("TwoToneLower", Vector3.new(L + 0.08, lowerH * 0.44, W + 0.1), CFrame.new(0, baseY + lowerH * 0.24, 0), Color3.fromRGB(240, 244, 250))
+	elseif livery == "apex_checker" then
+		for ci = 0, 5 do
+			local cx = -L * 0.42 + ci * 1.15
+			local cy = baseY + lowerH * (if (ci % 2 == 0) then 0.66 else 0.42)
+			addBody("CheckDecal_" .. ci, Vector3.new(1.05, 0.42, W + 0.16), CFrame.new(cx, cy, 0), stripeColor)
+		end
+	end
+
+	-- Underglow Neon Kit!
+	if config.UnderglowEnabled then
+		local ugCol = rgb(config.UnderglowColor, Color3.fromRGB(55, 225, 255))
+		addBody("UnderglowBarL", Vector3.new(L * 0.72, 0.16, 0.28), CFrame.new(0, baseY - 0.08, W * 0.46), ugCol, Enum.Material.Neon)
+		addBody("UnderglowBarR", Vector3.new(L * 0.72, 0.16, 0.28), CFrame.new(0, baseY - 0.08, -W * 0.46), ugCol, Enum.Material.Neon)
+		local glowPart = addBody("UnderglowPool", Vector3.new(L * 0.82, 0.06, W * 0.92), CFrame.new(0, 0.07, 0), ugCol, Enum.Material.Neon, nil, 0.52)
+		local pl = Instance.new("PointLight")
+		pl.Color = ugCol
+		pl.Brightness = 2.2
+		pl.Range = 14
+		pl.Parent = glowPart
+	end
 
 	-- Side pixel trim stripe & door handle
 	addBody("SideStripe", Vector3.new(L * 0.78, 0.18, W + 0.08), CFrame.new(-0.1, baseY + lowerH * 0.52, 0), darkTrim)
 	addBody("DoorHandle", Vector3.new(0.65, 0.16, W + 0.16), CFrame.new(preset.CabinOffsetX + 0.4, baseY + lowerH * 0.78, 0), darkTrim)
 
 	-- Headlights (glowing Neon!)
+	local noseX = if style == "ProMod" then (L * 0.5 + 2.65) else (L * 0.5 + 0.06)
 	addBody(
 		"Headlights",
 		Vector3.new(0.28, 0.52, W - 1.1),
-		CFrame.new(L * 0.5 + 0.06, baseY + lowerH * 0.68, 0),
+		CFrame.new(noseX, baseY + lowerH * 0.64, 0),
 		Color3.fromRGB(255, 248, 210),
 		Enum.Material.Neon
 	)
 	-- Front Grille
-	addBody("Grille", Vector3.new(0.24, 0.58, W - 2.4), CFrame.new(L * 0.5 + 0.12, baseY + lowerH * 0.45, 0), Color3.fromRGB(18, 20, 24))
+	addBody("Grille", Vector3.new(0.24, 0.58, W - 2.4), CFrame.new(noseX + 0.06, baseY + lowerH * 0.42, 0), Color3.fromRGB(18, 20, 24))
 
 	-- Taillights / Brake lights
 	local tail = addBody(
@@ -223,10 +383,11 @@ function CarBuilder.Build(config: CarVisualConfig, parent: Instance): CarRig
 	)
 	table.insert(brakeLights, tail)
 
-	-- Exhaust pipe + flame emitters
+	-- Exhaust pipe + flame emitters (scaled by Exhaust upgrade!)
+	local flameScale = math.clamp(config.ExhaustFlameScale or 1.0, 0.9, 2.2)
 	local exhaustPart = addBody(
 		"ExhaustTip",
-		Vector3.new(0.95, 0.45, 0.45),
+		Vector3.new(0.95, 0.45 * math.min(1.4, flameScale), 0.45 * math.min(1.4, flameScale)),
 		CFrame.new(-L * 0.5 - 0.45, baseY + 0.25, W * 0.28),
 		chromeColor,
 		Enum.Material.Metal,
@@ -246,10 +407,13 @@ function CarBuilder.Build(config: CarVisualConfig, parent: Instance): CarRig
 		ColorSequenceKeypoint.new(1, Color3.fromRGB(200, 30, 10)),
 	})
 	exhaustFlame.LightEmission = 1
-	exhaustFlame.Size = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0.8), NumberSequenceKeypoint.new(1, 0.1) })
-	exhaustFlame.Lifetime = NumberRange.new(0.08, 0.16)
-	exhaustFlame.Speed = NumberRange.new(16, 26)
-	exhaustFlame.Rate = 65
+	exhaustFlame.Size = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0.8 * flameScale),
+		NumberSequenceKeypoint.new(1, 0.12 * flameScale),
+	})
+	exhaustFlame.Lifetime = NumberRange.new(0.08, 0.16 * math.min(1.5, flameScale))
+	exhaustFlame.Speed = NumberRange.new(16 * flameScale, 26 * flameScale)
+	exhaustFlame.Rate = math.floor(65 * flameScale)
 	exhaustFlame.EmissionDirection = Enum.NormalId.Left
 	exhaustFlame.Parent = flameAttach
 
@@ -262,7 +426,7 @@ function CarBuilder.Build(config: CarVisualConfig, parent: Instance): CarRig
 		ColorSequenceKeypoint.new(1, Color3.fromRGB(35, 65, 255)),
 	})
 	nosFlame.LightEmission = 1
-	nosFlame.Size = NumberSequence.new({ NumberSequenceKeypoint.new(0, 1.15), NumberSequenceKeypoint.new(1, 0.15) })
+	nosFlame.Size = NumberSequence.new({ NumberSequenceKeypoint.new(0, 1.15 * flameScale), NumberSequenceKeypoint.new(1, 0.15) })
 	nosFlame.Lifetime = NumberRange.new(0.12, 0.22)
 	nosFlame.Speed = NumberRange.new(26, 40)
 	nosFlame.Rate = 95
@@ -281,33 +445,14 @@ function CarBuilder.Build(config: CarVisualConfig, parent: Instance): CarRig
 		)
 	elseif turboVisual == "Blower" then
 		local blowerX = math.min(L * 0.5 - 2.3, hoodX + 0.2)
-		addBody(
-			"BlowerBase",
-			Vector3.new(2.2, 0.95, 2.0),
-			CFrame.new(blowerX, baseY + lowerH + 0.65, 0),
-			chromeColor,
-			Enum.Material.Metal
-		)
-		addBody(
-			"BlowerScoop",
-			Vector3.new(2.6, 0.65, 2.3),
-			CFrame.new(blowerX + 0.2, baseY + lowerH + 1.25, 0),
-			Color3.fromRGB(235, 238, 245),
-			Enum.Material.Metal
-		)
-		addBody(
-			"BlowerIntake",
-			Vector3.new(0.2, 0.45, 1.85),
-			CFrame.new(blowerX + 1.48, baseY + lowerH + 1.25, 0),
-			Color3.fromRGB(210, 35, 35),
-			Enum.Material.SmoothPlastic
-		)
+		addBody("BlowerBase", Vector3.new(2.2, 0.95, 2.0), CFrame.new(blowerX, deckY + 0.65, 0), chromeColor, Enum.Material.Metal)
+		addBody("BlowerScoop", Vector3.new(2.6, 0.65, 2.3), CFrame.new(blowerX + 0.2, deckY + 1.25, 0), Color3.fromRGB(235, 238, 245), Enum.Material.Metal)
+		addBody("BlowerIntake", Vector3.new(0.2, 0.45, 1.85), CFrame.new(blowerX + 1.48, deckY + 1.25, 0), Color3.fromRGB(210, 35, 35))
 	end
 
 	-- Spoiler customization
 	local spoiler = config.Spoiler or "none"
 	local rearX = -L * 0.5 + 0.65
-	local deckY = baseY + lowerH
 	if spoiler == "ducktail" then
 		addBody("Ducktail", Vector3.new(0.9, 0.55, W - 0.3), CFrame.new(rearX, deckY + 0.28, 0) * CFrame.Angles(0, 0, math.rad(-22)), paintColor)
 	elseif spoiler == "gt_wing" then
@@ -320,46 +465,54 @@ function CarBuilder.Build(config: CarVisualConfig, parent: Instance): CarRig
 		addBody("DragWing", Vector3.new(2.2, 0.18, W + 0.3), CFrame.new(rearX - 0.85, deckY + 0.42, 0) * CFrame.Angles(0, 0, math.rad(-8)), darkTrim)
 		addBody("DragPlateL", Vector3.new(2.3, 0.95, 0.15), CFrame.new(rearX - 0.85, deckY + 0.42, (W + 0.3) * 0.5), paintColor)
 		addBody("DragPlateR", Vector3.new(2.3, 0.95, 0.15), CFrame.new(rearX - 0.85, deckY + 0.42, -(W + 0.3) * 0.5), paintColor)
-		-- Wheelie bar + parachute pack!
-		addBody("ParachutePack", Vector3.new(0.85, 0.85, 1.15), CFrame.new(-L * 0.5 - 0.65, baseY + 0.75, 0), Color3.fromRGB(230, 50, 50))
-		addBody("WheelieBar", Vector3.new(3.2, 0.18, 0.22), CFrame.new(-L * 0.5 - 1.7, baseY - 0.25, 0), chromeColor, Enum.Material.Metal)
+		if style ~= "ProMod" then
+			addBody("ParachutePack", Vector3.new(0.85, 0.85, 1.15), CFrame.new(-L * 0.5 - 0.65, baseY + 0.75, 0), Color3.fromRGB(230, 50, 50))
+			addBody("WheelieBar", Vector3.new(3.2, 0.18, 0.22), CFrame.new(-L * 0.5 - 1.7, baseY - 0.25, 0), chromeColor, Enum.Material.Metal)
+		end
 	end
 
-	-- Wheels (4 wheels, rear wider if Slick/ProSlick)
+	-- Wheels (4 wheels, rear wider if Slick/ProSlick, ProMod gets massive rear drag slicks!)
 	local wheelGroups: { { Parts: { { Part: BasePart, LocalOffset: CFrame } }, CenterOffset: Vector3 } } = {}
 	local wheelRadius = preset.WheelRadius
 	local tireVisual = config.TireVisual or "Street"
-	local rearWidth = if tireVisual == "ProSlick" then 1.65 elseif tireVisual == "Slick" then 1.4 else 1.15
-	local rearRadius = if tireVisual == "ProSlick" then wheelRadius + 0.16 else wheelRadius
+	local rearWidth = if tireVisual == "ProSlick" then 1.75 elseif tireVisual == "Slick" then 1.45 else 1.15
+	local rearRadius = if style == "ProMod"
+		then wheelRadius + 0.42
+		elseif tireVisual == "ProSlick" then wheelRadius + 0.16
+		else wheelRadius
+	local frontRadius = if style == "ProMod" then wheelRadius - 0.22 else wheelRadius
+	local letterCol = LETTERING_COLORS[config.TireLettering or "none"]
 
 	local wheelSpecs = {
-		{ Name = "WheelFL", X = preset.WheelBase, Z = W * 0.5 - 0.25, R = wheelRadius, Thick = 1.1 },
-		{ Name = "WheelFR", X = preset.WheelBase, Z = -(W * 0.5 - 0.25), R = wheelRadius, Thick = 1.1 },
+		{ Name = "WheelFL", X = preset.WheelBase, Z = W * 0.5 - 0.25, R = frontRadius, Thick = 1.05 },
+		{ Name = "WheelFR", X = preset.WheelBase, Z = -(W * 0.5 - 0.25), R = frontRadius, Thick = 1.05 },
 		{ Name = "WheelRL", X = -preset.WheelBase, Z = W * 0.5 - 0.2, R = rearRadius, Thick = rearWidth },
 		{ Name = "WheelRR", X = -preset.WheelBase, Z = -(W * 0.5 - 0.2), R = rearRadius, Thick = rearWidth },
 	}
 
-	local rearSmokePart: BasePart? = nil
 	for _, ws in ipairs(wheelSpecs) do
 		local partsList: { { Part: BasePart, LocalOffset: CFrame } } = {}
 		local tireColor = Color3.fromRGB(26, 28, 32)
-		-- Cylinder axle along local X -> rotate Y by 90 deg so axle is world Z
 		local tire = makePart(model, ws.Name .. "_Tire", Vector3.new(ws.Thick, ws.R * 2, ws.R * 2), tireColor, Enum.Material.Rubber, Enum.PartType.Cylinder)
 		table.insert(partsList, { Part = tire, LocalOffset = CFrame.Angles(0, math.rad(90), 0) })
 
+		-- Optional Race Tire Lettering ring (high-contrast white/yellow/red pixel sidewall band!)
+		if letterCol then
+			local band = makePart(model, ws.Name .. "_LetterBand", Vector3.new(ws.Thick + 0.04, ws.R * 1.66, ws.R * 1.66), letterCol, Enum.Material.SmoothPlastic, Enum.PartType.Cylinder)
+			table.insert(partsList, { Part = band, LocalOffset = CFrame.Angles(0, math.rad(90), 0) })
+			local innerTire = makePart(model, ws.Name .. "_InnerTire", Vector3.new(ws.Thick + 0.06, ws.R * 1.46, ws.R * 1.46), tireColor, Enum.Material.Rubber, Enum.PartType.Cylinder)
+			table.insert(partsList, { Part = innerTire, LocalOffset = CFrame.Angles(0, math.rad(90), 0) })
+		end
+
 		-- Rim hub
-		local rim = makePart(model, ws.Name .. "_Rim", Vector3.new(ws.Thick + 0.08, ws.R * 1.25, ws.R * 1.25), rimColor, Enum.Material.Metal, Enum.PartType.Cylinder)
+		local rim = makePart(model, ws.Name .. "_Rim", Vector3.new(ws.Thick + 0.1, ws.R * 1.24, ws.R * 1.24), rimColor, Enum.Material.Metal, Enum.PartType.Cylinder)
 		table.insert(partsList, { Part = rim, LocalOffset = CFrame.Angles(0, math.rad(90), 0) })
 
-		-- Visible rotating cross-spokes so wheel spin is super clear in 2.5D!
-		local spoke1 = makePart(model, ws.Name .. "_Spoke1", Vector3.new(ws.R * 1.18, 0.28, ws.Thick + 0.14), darkTrim, Enum.Material.Metal)
+		-- Visible rotating cross-spokes
+		local spoke1 = makePart(model, ws.Name .. "_Spoke1", Vector3.new(ws.R * 1.18, 0.28, ws.Thick + 0.16), darkTrim, Enum.Material.Metal)
 		table.insert(partsList, { Part = spoke1, LocalOffset = CFrame.new(0, 0, 0) })
-		local spoke2 = makePart(model, ws.Name .. "_Spoke2", Vector3.new(0.28, ws.R * 1.18, ws.Thick + 0.14), darkTrim, Enum.Material.Metal)
+		local spoke2 = makePart(model, ws.Name .. "_Spoke2", Vector3.new(0.28, ws.R * 1.18, ws.Thick + 0.16), darkTrim, Enum.Material.Metal)
 		table.insert(partsList, { Part = spoke2, LocalOffset = CFrame.new(0, 0, 0) })
-
-		if ws.Name == "WheelRL" then
-			rearSmokePart = tire
-		end
 
 		table.insert(wheelGroups, {
 			Parts = partsList,
@@ -402,7 +555,6 @@ function CarBuilder.Build(config: CarVisualConfig, parent: Instance): CarRig
 		RideHeight = rideHeight,
 		WheelRadius = wheelRadius,
 		UpdatePose = function(self: CarRig, x: number, roadY: number, z: number, pitchDeg: number, wheelSpinRad: number)
-			-- Pitch around rear axle for authentic drag-launch squat!
 			local baseCF = CFrame.new(x, roadY, z)
 			local squatCF = baseCF * CFrame.new(-3.2, 1.5, 0) * CFrame.Angles(0, 0, math.rad(pitchDeg)) * CFrame.new(3.2, -1.5, 0)
 			for _, item in ipairs(self.BodyParts) do

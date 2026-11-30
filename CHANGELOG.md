@@ -6,6 +6,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Conv
 ## [Unreleased]
 
 ### Added
+- **Phase 1 — Dynamic Multi-Track System:**
+  - 6 biome tracks in `TracksData.luau` (`alpine_highway`, `harbor_docks`, `tokyo_express`, `coastal_bridge`, `pro_dragway`, `salt_flats`) supporting `1/8`, `1/4`, `1/2`, and `1 Mile` distances with unique lighting, weather, and surface/air/aero physics modifiers.
+  - Client-side procedural `TrackBuilder.luau` with safely tiled roadbeds up to 5,280+ studs, Burnout Box pad, finish gantries, dynamic Lighting/Atmosphere/Bloom/ColorCorrection, and Snow/Rain/Dust/Clear weather emitters.
+  - Pre-Stage Burnout Box mechanic (`0–100%` tire temperature gauge, optimal `85–100%` `+14%` launch grip bonus, burnout tire smoke & audio).
+  - Live Track Biome & per-track Distance selector in `GarageUI.luau`.
+- **Phase 2 — Cars, Upgrades & Customization Expansion:**
+  - 9 procedural voxel body styles in `CarBuilder.luau` (`Hatch`, `Coupe`, `Muscle`, `Supercar`, `Wagon`, `Truck`, `Roadster`, `JDM_Widebody`, `ProMod`).
+  - 24 balanced cars in `CarsData.luau` spanning classes `D` → `X` with `FWD`/`RWD`/`AWD` drivetrains and 7 engine sound profiles (`I4`, `I6`, `Boxer`, `Rotary`, `V8`, `V10`, `ProMod`).
+  - Drivetrain launch/grip/top-end physics and **2-Step Launch Control RPM** (unlocked at ECU Stage 2+) in `CarPhysics.luau` and Gear Tuner UI.
+  - 8 upgrade categories (43 parts total) in `UpgradesData.luau` adding **Suspension** (launch transfer + expanded stance bounds) and **Exhaust** (HP + pitch mod + flame scaling), plus `R1`/`R2`/`X` high-tier upgrades.
+  - 6 Liveries/Stripes, RGB Underglow Neon toggle, 4 Race Tire Lettering options, `SellCar` remote, and **My Garage Carousel** + Class-filtered Dealership in `GarageUI.luau`.
 - Repository version control hygiene (`.gitignore`, `.gitattributes`, `CHANGELOG.md`).
 - `default.project.json` for optional Rojo live-sync with `Bootstrap.server.luau` and `Bootstrap.client.luau` entry points.
 - `scripts/verify.ps1` automated verification suite (build, XML referent checks, `ModuleScript` return validation, Rojo remote parity, and Data ID/cross-reference integrity).

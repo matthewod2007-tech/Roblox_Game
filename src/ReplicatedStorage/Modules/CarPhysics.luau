@@ -17,6 +17,13 @@ export type CarStats = {
 	ShiftBonus: number,
 	NosHP: number,
 	NosDuration: number,
+	Drivetrain: string, -- "FWD" | "RWD" | "AWD"
+	HasTwoStep: boolean,
+	LaunchTransfer: number, -- from Suspension upgrade
+	StanceMin: number,
+	StanceMax: number,
+	ExhaustFlameScale: number,
+	ExhaustPitchMod: number,
 	TurboVisual: string,
 	TireVisual: string,
 	PowerToWeight: number,
@@ -36,20 +43,30 @@ function CarPhysics.ComputeStats(profile: any, carId: string?): CarStats
 	local ecu = GameConfig.GetUpgrade("ECU", eq.ECU or "ecu_0")
 	local wgt = GameConfig.GetUpgrade("Weight", eq.Weight or "wgt_0")
 	local nos = GameConfig.GetUpgrade("NOS", eq.NOS or "nos_0")
+	local sus = GameConfig.GetUpgrade("Suspension", eq.Suspension or "sus_0")
+	local exh = GameConfig.GetUpgrade("Exhaust", eq.Exhaust or "exh_0")
 
-	local totalHP = car.BaseHP + (eng.HP or 0) + (trb.HP or 0) + (ecu.HP or 0)
-	local weight = math.max(1350, car.BaseWeight + (eng.Weight or 0) + (wgt.Weight or 0))
+	local totalHP = car.BaseHP + (eng.HP or 0) + (trb.HP or 0) + (ecu.HP or 0) + (exh.HP or 0)
+	local weight = math.max(1250, car.BaseWeight + (eng.Weight or 0) + (wgt.Weight or 0))
 	local grip = car.BaseGrip + (tir.Grip or 0)
 	local redline = car.Redline + (eng.Redline or 0) + (ecu.Redline or 0)
 	local maxPSI = trb.MaxPSI or 0
 	local shiftBonus = ecu.ShiftBonus or 0
 	local nosHP = nos.ShotHP or 0
 	local nosDuration = nos.Duration or 0
+	local drivetrain = car.Drivetrain or "RWD"
+	local hasTwoStep = ecu.HasTwoStep == true
+	local launchTransfer = sus.LaunchTransfer or 0
+	local stanceMin = sus.StanceMin or -0.35
+	local stanceMax = sus.StanceMax or 0.25
+	local exhaustFlameScale = exh.FlameScale or 1.0
+	local exhaustPitchMod = exh.PitchMod or 1.0
 
 	-- Peak torque approximation (ft-lbs)
 	local peakTorque = math.floor((totalHP * 5252) / (redline * 0.78))
 	local ptw = (totalHP / weight) * 1000 -- HP per 1000 lbs
-	local rating = math.floor(ptw * 2.2 + grip * 120 + (nosHP * 0.12))
+	local driveBonus = if drivetrain == "AWD" then 22 elseif drivetrain == "RWD" then 8 else 0
+	local rating = math.floor(ptw * 2.2 + (grip + launchTransfer) * 120 + (nosHP * 0.12) + driveBonus)
 
 	local classLetter = "D"
 	if rating >= 950 then
@@ -79,6 +96,13 @@ function CarPhysics.ComputeStats(profile: any, carId: string?): CarStats
 		ShiftBonus = shiftBonus,
 		NosHP = nosHP,
 		NosDuration = nosDuration,
+		Drivetrain = drivetrain,
+		HasTwoStep = hasTwoStep,
+		LaunchTransfer = launchTransfer,
+		StanceMin = stanceMin,
+		StanceMax = stanceMax,
+		ExhaustFlameScale = exhaustFlameScale,
+		ExhaustPitchMod = exhaustPitchMod,
 		TurboVisual = trb.Visual or "None",
 		TireVisual = tir.Visual or "Street",
 		PowerToWeight = ptw,
@@ -114,6 +138,12 @@ function CarPhysics.RPMToSpeed(rpm: number, gearRatio: number, finalDrive: numbe
 	return wheelRPS * TIRE_CIRCUMFERENCE_FT
 end
 
+export type TrackModifiers = {
+	GripMult: number?,
+	AirDensity: number?,
+	AeroMult: number?,
+}
+
 export type SimState = {
 	DistanceFt: number,
 	SpeedFtSec: number,
@@ -125,7 +155,20 @@ export type SimState = {
 	Wheelspin: number, -- 0..1
 	ShiftBoostTimer: number,
 	RevLimiterHit: boolean,
+	TireTemp: number, -- 0..100% from Pre-Stage Burnout Box
+	LaunchGripBonus: number, -- 1.00 .. 1.14 multiplier fading over launch
 }
+
+function CarPhysics.ComputeBurnoutGripBonus(tireTemp: number): number
+	local t = math.clamp(tireTemp, 0, 100)
+	if t >= 85 then
+		return 1.14 -- Optimal 85-100% sticky rubber!
+	elseif t >= 50 then
+		return 1.03 + ((t - 50) / 35) * 0.11
+	else
+		return 1.0 + (t / 50) * 0.03
+	end
+end
 
 function CarPhysics.CreateSimState(stats: CarStats): SimState
 	return {
@@ -139,6 +182,8 @@ function CarPhysics.CreateSimState(stats: CarStats): SimState
 		Wheelspin = 0,
 		ShiftBoostTimer = 0,
 		RevLimiterHit = false,
+		TireTemp = 22,
+		LaunchGripBonus = 1.0,
 	}
 end
 
@@ -149,10 +194,15 @@ function CarPhysics.Step(
 	tuning: any,
 	throttle: number,
 	nosPressed: boolean,
-	dt: number
+	dt: number,
+	trackMods: TrackModifiers?
 )
 	local clampedDt = math.min(dt, 0.05)
 	throttle = math.clamp(throttle, 0, 1)
+
+	local gripMult = if trackMods and trackMods.GripMult then trackMods.GripMult else 1.0
+	local airDensity = if trackMods and trackMods.AirDensity then trackMods.AirDensity else 1.0
+	local aeroMult = if trackMods and trackMods.AeroMult then trackMods.AeroMult else 1.0
 
 	-- Update NOS
 	if nosPressed and state.Gear >= 1 and state.NosRemaining > 0 and throttle > 0.5 then
@@ -167,11 +217,17 @@ function CarPhysics.Step(
 		state.ShiftBoostTimer = math.max(0, state.ShiftBoostTimer - clampedDt)
 	end
 
-	-- Update Turbo Boost PSI
+	-- Update Turbo Boost PSI (2-Step antilag spools turbo +35% faster on the line!)
+	local twoStepTarget = if stats.HasTwoStep and tuning and (tonumber(tuning.TwoStepRPM) or 0) >= 2500
+		then math.clamp(tonumber(tuning.TwoStepRPM) or 0, 2500, stats.Redline - 250)
+		else 0
+	local twoStepEngaged = (state.Gear == 0 and twoStepTarget > 0 and throttle > 0.5 and state.RPM >= twoStepTarget - 250)
+
 	local rpmFrac = math.clamp((state.RPM - stats.IdleRPM) / math.max(1, stats.Redline - stats.IdleRPM), 0, 1)
 	if stats.MaxPSI > 0 then
-		local targetPSI = throttle * stats.MaxPSI * math.clamp(rpmFrac * 1.25, 0.15, 1.0)
-		local spoolRate = if targetPSI > state.BoostPSI then 4.2 else 8.5
+		local spoolFloor = if twoStepEngaged then 0.85 else 0.15
+		local targetPSI = throttle * stats.MaxPSI * math.clamp(rpmFrac * 1.25, spoolFloor, 1.0)
+		local spoolRate = if targetPSI > state.BoostPSI then (if twoStepEngaged then 6.2 else 4.2) else 8.5
 		state.BoostPSI = state.BoostPSI + (targetPSI - state.BoostPSI) * math.min(1, spoolRate * clampedDt)
 	else
 		state.BoostPSI = 0
@@ -179,7 +235,7 @@ function CarPhysics.Step(
 
 	state.RevLimiterHit = false
 
-	-- Neutral revving (staging / launch hold)
+	-- Neutral revving (staging / launch hold + 2-Step Launch Control!)
 	if state.Gear == 0 then
 		local revUpRate = stats.Redline * 1.65
 		local revDownRate = stats.Redline * 1.15
@@ -189,8 +245,9 @@ function CarPhysics.Step(
 			state.RPM = state.RPM - revDownRate * clampedDt
 		end
 
-		if state.RPM >= stats.Redline then
-			state.RPM = stats.Redline - math.random(120, 290)
+		local neutralCap = if twoStepTarget > 0 then twoStepTarget else stats.Redline
+		if state.RPM >= neutralCap then
+			state.RPM = neutralCap - math.random(90, 210)
 			state.RevLimiterHit = true
 		elseif state.RPM < stats.IdleRPM then
 			state.RPM = stats.IdleRPM
@@ -221,7 +278,15 @@ function CarPhysics.Step(
 		boostFactor = 0.72 + 0.28 * spoolRatio
 	end
 
-	local effectiveHP = stats.TotalHP * boostFactor * CarPhysics.GetPowerCurve(rpmFrac)
+	-- Drivetrain top-end efficiency (FWD slightly lower parasitic loss, AWD slight high-speed loss)
+	local drivetrainEff = 1.0
+	if stats.Drivetrain == "AWD" and state.SpeedFtSec > 210 then
+		drivetrainEff = 0.98
+	elseif stats.Drivetrain == "FWD" and state.SpeedFtSec > 90 then
+		drivetrainEff = 1.02
+	end
+
+	local effectiveHP = stats.TotalHP * boostFactor * airDensity * drivetrainEff * CarPhysics.GetPowerCurve(rpmFrac)
 	if state.NosActive then
 		effectiveHP += stats.NosHP
 	end
@@ -229,7 +294,7 @@ function CarPhysics.Step(
 		effectiveHP *= (1.10 + stats.ShiftBonus)
 	end
 
-	-- Convert HP to tractive force (scaled nicely for thrilling 6s-14s 1/4 mile times)
+	-- Convert HP to tractive force (scaled nicely for thrilling 5s-14s 1/4 mile times)
 	local effectiveSpeed = math.max(24, state.SpeedFtSec)
 	local driveForce = (effectiveHP * 550 / effectiveSpeed) * throttle
 	-- Low-speed gearing torque punch
@@ -242,10 +307,16 @@ function CarPhysics.Step(
 		driveForce *= 0.08
 	end
 
-	-- Traction / Wheelspin limit
-	local maxTractionForce = stats.Weight * (0.98 * stats.Grip)
-	-- Slightly extra grip as weight transfers to rear under launch
-	local tractionLimit = maxTractionForce * 1.18
+	-- Traction / Wheelspin limit (Tire grip * Track grip * Burnout heat * Drivetrain launch * Suspension weight transfer!)
+	local launchFade = math.clamp(1 - (state.DistanceFt / 360), 0, 1)
+	local burnoutMult = 1 + ((state.LaunchGripBonus or 1.0) - 1) * launchFade
+	local drivetrainLaunch = if stats.Drivetrain == "AWD"
+		then (1.0 + 0.14 * launchFade)
+		elseif stats.Drivetrain == "RWD" then (1.0 + (0.05 + stats.LaunchTransfer * 0.65) * launchFade)
+		else (0.91 + 0.09 * (1 - launchFade) + stats.LaunchTransfer * 0.35 * launchFade)
+	local maxTractionForce = stats.Weight * (0.98 * stats.Grip * gripMult * burnoutMult * drivetrainLaunch)
+	-- Suspension weight transfer improves rear squat bite on launch
+	local tractionLimit = maxTractionForce * (1.16 + stats.LaunchTransfer * 0.45)
 	if driveForce > tractionLimit then
 		local excess = (driveForce - tractionLimit) / math.max(1, tractionLimit)
 		state.Wheelspin = math.clamp(excess * 0.85, 0, 1)
@@ -255,8 +326,8 @@ function CarPhysics.Step(
 		state.Wheelspin = math.max(0, state.Wheelspin - clampedDt * 5)
 	end
 
-	-- Aerodynamic drag + rolling resistance
-	local aeroDrag = 0.0022 * state.SpeedFtSec * state.SpeedFtSec
+	-- Aerodynamic drag + rolling resistance (scaled by track AeroMult!)
+	local aeroDrag = 0.0022 * aeroMult * state.SpeedFtSec * state.SpeedFtSec
 	local rollingDrag = stats.Weight * 0.015
 	local engineBrake = if throttle < 0.1 then 120 + state.SpeedFtSec * 2.2 else 0
 
@@ -299,26 +370,58 @@ function CarPhysics.EvaluateShift(rpm: number, redline: number): ("PERFECT" | "G
 	end
 end
 
--- Returns an AI progress curve (distance in ft at time t) calibrated cleanly to opponent's target 1/4 mile ET
-function CarPhysics.ComputeAIDistance(elapsedTime: number, targetQuarterET: number): (number, number)
+-- Computes calibrated AI target ET for any track & distance (1/8, 1/4, 1/2, 1 Mile)
+function CarPhysics.ComputeOpponentTargetET(baseQuarterET: number, distanceName: string, trackMods: TrackModifiers?): number
+	local gripMult = if trackMods and trackMods.GripMult then trackMods.GripMult else 1.0
+	local aeroMult = if trackMods and trackMods.AeroMult then trackMods.AeroMult else 1.0
+	local surfaceFactor = (1 / math.clamp(gripMult, 0.78, 1.25)) ^ 0.14 * (aeroMult ^ 0.08)
+	local adjQuarter = baseQuarterET * surfaceFactor
+
+	if distanceName == "1/8 Mile" then
+		return adjQuarter * 0.652
+	elseif distanceName == "1/2 Mile" then
+		return adjQuarter * 1.625
+	elseif distanceName == "1 Mile" then
+		return adjQuarter * 2.68
+	end
+	return adjQuarter
+end
+
+-- Returns an AI progress curve (distance in ft at time t) calibrated to targetET and targetDistFt
+function CarPhysics.ComputeAIDistance(elapsedTime: number, targetET: number, targetDistFt: number?): (number, number)
 	if elapsedTime <= 0 then
 		return 0, 0
 	end
-	-- Realistic drag strip kinematic profile: d(t) = 1320 * (t / ET)^1.72
-	local ratio = elapsedTime / targetQuarterET
-	local dist = 1320 * (ratio ^ 1.72)
-	local speedFtSec = (1320 * 1.72 / targetQuarterET) * (ratio ^ 0.72)
+	local distGoal = targetDistFt or 1320
+	local safeET = math.max(1.5, targetET)
+	-- Exponent tapers slightly on longer 1/2 & 1 Mile runs where cars approach top speed
+	local exp = if distGoal >= 5000 then 1.46 elseif distGoal >= 2500 then 1.58 else 1.72
+	local ratio = elapsedTime / safeET
+	local dist = distGoal * (ratio ^ exp)
+	local speedFtSec = (distGoal * exp / safeET) * (ratio ^ (exp - 1))
 	return dist, speedFtSec
 end
 
--- Rough minimum physically plausible ET for server anti-cheat validation
-function CarPhysics.EstimateMinValidET(stats: CarStats, distanceFt: number): number
-	local hpPerTon = (stats.TotalHP + stats.NosHP * 0.65) / (stats.Weight / 2000)
-	local estQuarter = math.clamp(21.5 / (hpPerTon ^ 0.27), 4.2, 18.0)
+-- Rough minimum physically plausible ET for server anti-cheat validation (accounts for distance + track modifiers)
+function CarPhysics.EstimateMinValidET(stats: CarStats, distanceFt: number, trackMods: TrackModifiers?): number
+	local airDensity = if trackMods and trackMods.AirDensity then trackMods.AirDensity else 1.0
+	local gripMult = if trackMods and trackMods.GripMult then trackMods.GripMult else 1.0
+	local aeroMult = if trackMods and trackMods.AeroMult then trackMods.AeroMult else 1.0
+
+	local effectiveHP = (stats.TotalHP * airDensity) + stats.NosHP * 0.65
+	local hpPerTon = effectiveHP / (stats.Weight / 2000)
+	local gripBonus = math.clamp(gripMult * 1.14, 0.85, 1.35)
+	local estQuarter = math.clamp(21.5 / (hpPerTon ^ 0.27) / (gripBonus ^ 0.12), 3.9, 18.0)
+
 	if distanceFt <= 700 then
-		return estQuarter * 0.58
+		return estQuarter * 0.56
+	elseif distanceFt <= 1500 then
+		return estQuarter * 0.70
+	elseif distanceFt <= 2800 then
+		return estQuarter * 1.12 * (aeroMult ^ 0.12)
+	else
+		return estQuarter * 1.78 * (aeroMult ^ 0.16)
 	end
-	return estQuarter * 0.72
 end
 
 return CarPhysics

@@ -14,6 +14,7 @@
         "EquipUpgrade": { "$className": "RemoteFunction" },
         "BuyCar": { "$className": "RemoteFunction" },
         "SelectCar": { "$className": "RemoteFunction" },
+        "SellCar": { "$className": "RemoteFunction" },
         "UpdateCosmetics": { "$className": "RemoteFunction" },
         "UpdateTuning": { "$className": "RemoteFunction" },
         "SubmitRaceResult": { "$className": "RemoteFunction" }

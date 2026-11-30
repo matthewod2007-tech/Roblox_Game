@@ -79,7 +79,7 @@ local function reconcileCarSlot(carId: string, rawSlot: any): any
 		end
 	end
 
-	-- Clamp cosmetics
+	-- Clamp cosmetics (respecting Suspension stance range + Phase 2 liveries/underglow/tire lettering)
 	if type(slot.Cosmetics.Paint) ~= "table" or #slot.Cosmetics.Paint < 3 then
 		slot.Cosmetics.Paint = deepCopy(defSlot.Cosmetics.Paint)
 	end
@@ -89,9 +89,22 @@ local function reconcileCarSlot(carId: string, rawSlot: any): any
 	if type(slot.Cosmetics.Spoiler) ~= "string" or not GameConfig.FindSpoilerById(slot.Cosmetics.Spoiler) then
 		slot.Cosmetics.Spoiler = defSlot.Cosmetics.Spoiler
 	end
-	slot.Cosmetics.RideHeight = math.clamp(tonumber(slot.Cosmetics.RideHeight) or 0, -0.45, 0.35)
+	if type(slot.Cosmetics.Livery) ~= "string" or not GameConfig.FindLiveryByCode(slot.Cosmetics.Livery) then
+		slot.Cosmetics.Livery = "none"
+	end
+	slot.Cosmetics.UnderglowEnabled = slot.Cosmetics.UnderglowEnabled == true
+	if type(slot.Cosmetics.UnderglowColor) ~= "table" or #slot.Cosmetics.UnderglowColor < 3 then
+		slot.Cosmetics.UnderglowColor = deepCopy(defSlot.Cosmetics.UnderglowColor)
+	end
+	if type(slot.Cosmetics.TireLettering) ~= "string" or not GameConfig.FindTireLetteringByCode(slot.Cosmetics.TireLettering) then
+		slot.Cosmetics.TireLettering = "none"
+	end
+	local susPart = GameConfig.GetUpgrade("Suspension", slot.Equipped.Suspension or "sus_0")
+	local minRH = if susPart and susPart.StanceMin then susPart.StanceMin else -0.45
+	local maxRH = if susPart and susPart.StanceMax then susPart.StanceMax else 0.35
+	slot.Cosmetics.RideHeight = math.clamp(tonumber(slot.Cosmetics.RideHeight) or 0, minRH, maxRH)
 
-	-- Clamp gear ratios
+	-- Clamp gear ratios & 2-Step Launch Control RPM
 	for g = 1, 6 do
 		local gKey = "G" .. tostring(g)
 		local val = tonumber(slot.Tuning[gKey]) or GameConfig.DEFAULT_GEAR_RATIOS[gKey]
@@ -102,6 +115,8 @@ local function reconcileCarSlot(carId: string, rawSlot: any): any
 		2.0,
 		5.5
 	)
+	local rawTwoStep = math.floor(tonumber(slot.Tuning.TwoStepRPM) or 0)
+	slot.Tuning.TwoStepRPM = if rawTwoStep >= 2500 then math.clamp(rawTwoStep, 2500, 10500) else 0
 
 	slot.BestQuarterET = tonumber(slot.BestQuarterET) or 99.999
 	slot.BestEighthET = tonumber(slot.BestEighthET) or 99.999

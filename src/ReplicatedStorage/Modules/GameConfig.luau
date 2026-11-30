@@ -35,6 +35,9 @@ GameConfig.UPGRADES = UpgradesData.PARTS
 GameConfig.PAINTS = CosmeticsData.PAINTS
 GameConfig.RIM_COLORS = CosmeticsData.RIM_COLORS
 GameConfig.SPOILERS = CosmeticsData.SPOILERS
+GameConfig.LIVERIES = CosmeticsData.LIVERIES
+GameConfig.UNDERGLOW_COLORS = CosmeticsData.UNDERGLOW_COLORS
+GameConfig.TIRE_LETTERING = CosmeticsData.TIRE_LETTERING
 GameConfig.OPPONENTS = OpponentsData.LIST
 GameConfig.STORY_CHAPTERS = StoryData.CHAPTERS
 GameConfig.SOUND_IDS = AudioData.SOUND_IDS
@@ -49,6 +52,7 @@ GameConfig.DEFAULT_GEAR_RATIOS = {
 	G5 = 0.94,
 	G6 = 0.78,
 	FinalDrive = 3.90,
+	TwoStepRPM = 0, -- 0 = OFF; unlocked at ECU Stage 2+ (2500..9000 RPM)
 }
 
 -- Lookup helpers
@@ -84,8 +88,28 @@ function GameConfig.GetTrackById(trackId: string): any
 	return TracksData.GetById(trackId)
 end
 
+function GameConfig.TrackSupportsDistance(trackId: string, distanceName: string): boolean
+	return TracksData.SupportsDistance(trackId, distanceName)
+end
+
+function GameConfig.GetTrackDefaultDistance(trackId: string): string
+	return TracksData.GetDefaultDistance(trackId)
+end
+
 function GameConfig.FindSpoilerById(spoilerId: string): any?
 	return CosmeticsData.FindSpoilerById(spoilerId)
+end
+
+function GameConfig.FindLiveryByCode(code: string): any?
+	return CosmeticsData.FindLiveryByCode(code)
+end
+
+function GameConfig.FindTireLetteringByCode(code: string): any?
+	return CosmeticsData.FindTireLetteringByCode(code)
+end
+
+function GameConfig.FindUpgradeAnyCategory(upgradeId: string): (any?, string?)
+	return UpgradesData.FindPartAnyCategory(upgradeId)
 end
 
 -- Per-car GarageSlot factory (Schema v2)
@@ -99,7 +123,11 @@ function GameConfig.CreateDefaultCarSlot(carId: string, defaultSpoiler: string?)
 			Paint = { defaultColor[1], defaultColor[2], defaultColor[3] },
 			RimColor = { 205, 210, 218 },
 			Spoiler = defaultSpoiler or (if carId == "civic_92" then "ducktail" else "none"),
-			RideHeight = 0.0, -- -0.45 (slammed) to 0.35 (lifted)
+			RideHeight = 0.0,
+			Livery = "none",
+			UnderglowEnabled = false,
+			UnderglowColor = { 45, 225, 255 },
+			TireLettering = "none",
 		},
 		Tuning = {
 			G1 = GameConfig.DEFAULT_GEAR_RATIOS.G1,
@@ -109,6 +137,7 @@ function GameConfig.CreateDefaultCarSlot(carId: string, defaultSpoiler: string?)
 			G5 = GameConfig.DEFAULT_GEAR_RATIOS.G5,
 			G6 = GameConfig.DEFAULT_GEAR_RATIOS.G6,
 			FinalDrive = GameConfig.DEFAULT_GEAR_RATIOS.FinalDrive,
+			TwoStepRPM = GameConfig.DEFAULT_GEAR_RATIOS.TwoStepRPM,
 		},
 		BestQuarterET = 99.999,
 		BestEighthET = 99.999,

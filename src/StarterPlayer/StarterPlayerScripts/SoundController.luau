@@ -23,16 +23,28 @@ masterGroup.Parent = SoundService
 
 local muted = false
 
--- Engine voice presets by car body style
+-- Engine voice presets by car body style or SoundProfile
 local ENGINE_VOICES = {
 	Hatch = { MinPitch = 0.72, MaxPitch = 2.08, UseV8 = false },
 	Coupe = { MinPitch = 0.64, MaxPitch = 1.92, UseV8 = false },
 	Muscle = { MinPitch = 0.56, MaxPitch = 1.62, UseV8 = true },
 	Supercar = { MinPitch = 0.80, MaxPitch = 2.32, UseV8 = false },
+	Wagon = { MinPitch = 0.60, MaxPitch = 1.82, UseV8 = false },
+	Truck = { MinPitch = 0.54, MaxPitch = 1.56, UseV8 = true },
+	Roadster = { MinPitch = 0.76, MaxPitch = 2.15, UseV8 = false },
+	JDM_Widebody = { MinPitch = 0.68, MaxPitch = 2.04, UseV8 = false },
+	ProMod = { MinPitch = 0.48, MaxPitch = 1.48, UseV8 = true },
+	I4 = { MinPitch = 0.72, MaxPitch = 2.10, UseV8 = false },
+	I6 = { MinPitch = 0.64, MaxPitch = 1.96, UseV8 = false },
+	Boxer = { MinPitch = 0.58, MaxPitch = 1.78, UseV8 = true },
+	Rotary = { MinPitch = 0.86, MaxPitch = 2.52, UseV8 = false },
+	V8 = { MinPitch = 0.54, MaxPitch = 1.62, UseV8 = true },
+	V10 = { MinPitch = 0.82, MaxPitch = 2.38, UseV8 = false },
 }
 
 local currentVoice = ENGINE_VOICES.Hatch
 local currentMaxPSI = 0
+local currentExhaustPitchMod = 1.0
 
 -- Helper to create a managed Sound with automatic fallback if primary asset fails to load
 local function createSound(name: string, primaryId: string, fallbackIds: { string }?, looped: boolean, volume: number): Sound
@@ -149,13 +161,14 @@ end
 -- PUBLIC API
 ---------------------------------------------------------------------
 
-function SoundController.SetCarProfile(carStyle: string, engineId: string, maxPSI: number)
-	local voice = ENGINE_VOICES[carStyle] or ENGINE_VOICES.Coupe
+function SoundController.SetCarProfile(carStyle: string, engineId: string, maxPSI: number, soundProfile: string?, exhaustPitchMod: number?)
+	local voice = (if soundProfile then ENGINE_VOICES[soundProfile] else nil) or ENGINE_VOICES[carStyle] or ENGINE_VOICES.Coupe
 	currentVoice = voice
 	currentMaxPSI = maxPSI
+	currentExhaustPitchMod = math.clamp(exhaustPitchMod or 1.0, 0.9, 1.25)
 
-	-- Muscle cars or LS7 V8 engine swaps get the deeper V8 loop
-	local useV8 = voice.UseV8 or (engineId == "eng_3")
+	-- Muscle cars, Pro-Mods, or V8/Hemi swaps get the deeper V8 loop
+	local useV8 = voice.UseV8 or (engineId == "eng_3") or (engineId == "eng_6")
 	local desiredId = if useV8 and IDS.EngineV8Loop ~= "" then IDS.EngineV8Loop else IDS.EngineLoop
 	if desiredId ~= "" and playerEngine.SoundId ~= desiredId then
 		local wasPlaying = playerEngine.IsPlaying
@@ -181,7 +194,7 @@ function SoundController.UpdatePlayerEngine(
 	local span = math.max(1000, redline - idleRPM)
 	local rpmNorm = math.clamp((rpm - idleRPM) / span, 0, 1.05)
 
-	local targetPitch = currentVoice.MinPitch + (currentVoice.MaxPitch - currentVoice.MinPitch) * rpmNorm
+	local targetPitch = (currentVoice.MinPitch + (currentVoice.MaxPitch - currentVoice.MinPitch) * rpmNorm) * currentExhaustPitchMod
 	local targetVol = 0.0
 
 	if mode == "GARAGE" then
@@ -190,6 +203,8 @@ function SoundController.UpdatePlayerEngine(
 		targetVol = 0.14
 	elseif mode == "DYNO" then
 		targetVol = 0.42 + rpmNorm * 0.34
+	elseif mode == "BURNOUT" then
+		targetVol = 0.28 + throttle * 0.36 + rpmNorm * 0.24
 	elseif mode == "STAGING" then
 		targetVol = 0.24 + throttle * 0.30 + rpmNorm * 0.20
 	elseif mode == "RACING" then
@@ -230,10 +245,10 @@ function SoundController.UpdatePlayerEngine(
 		ensureStopped(playerEngine)
 	end
 
-	-- Tire screech during heavy wheelspin
+	-- Tire screech during heavy wheelspin or Pre-Stage Burnout Box!
 	local targetTireVol = 0
-	if mode == "RACING" and wheelspin > 0.12 then
-		targetTireVol = math.clamp((wheelspin - 0.12) * 0.65, 0, 0.48)
+	if (mode == "RACING" or mode == "BURNOUT") and wheelspin > 0.12 then
+		targetTireVol = math.clamp((wheelspin - 0.12) * 0.68, 0, 0.52)
 	end
 	smoothTireVol += (targetTireVol - smoothTireVol) * math.min(1, dt * 12)
 	tireScreech.Volume = smoothTireVol

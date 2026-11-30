@@ -140,6 +140,68 @@ function ShopService.SelectCar(player: Player, carId: any)
 	}
 end
 
+function ShopService.EstimateCarSellValue(profile: any, carId: string): number
+	local car = GameConfig.FindCarById(carId)
+	if not car then
+		return 0
+	end
+	local value = math.floor((car.Price or 0) * 0.60)
+	local slot = profile.GarageSlots and profile.GarageSlots[carId]
+	if type(slot) == "table" and type(slot.OwnedUpgrades) == "table" then
+		for upgId, owned in pairs(slot.OwnedUpgrades) do
+			if owned == true then
+				local part = GameConfig.FindUpgradeAnyCategory(upgId)
+				if part and (part.Price or 0) > 0 then
+					value += math.floor(part.Price * 0.50)
+				end
+			end
+		end
+	end
+	return value
+end
+
+function ShopService.SellCar(player: Player, carId: any)
+	if type(carId) ~= "string" then
+		return { Success = false, Message = "Invalid car." }
+	end
+
+	local profile = ProfileService.GetProfile(player)
+	if not profile.GarageSlots[carId] then
+		return { Success = false, Message = "Car not owned." }
+	end
+
+	local ownedCount = 0
+	for _ in pairs(profile.GarageSlots) do
+		ownedCount += 1
+	end
+	if ownedCount <= 1 then
+		return { Success = false, Message = "Cannot sell your only car!" }
+	end
+
+	local car = GameConfig.GetCarById(carId)
+	local refund = ShopService.EstimateCarSellValue(profile, carId)
+
+	profile.GarageSlots[carId] = nil
+	profile.OwnedCars[carId] = nil
+	profile.Cash += refund
+
+	if profile.SelectedCar == carId then
+		local nextCarId = next(profile.GarageSlots)
+		profile.SelectedCar = nextCarId or "civic_92"
+	end
+
+	ProfileService.MarkDirty(player)
+	ProfileService.UpdateLeaderstats(player, profile)
+	ProfileService.SaveProfile(player)
+
+	return {
+		Success = true,
+		Refund = refund,
+		Message = string.format("Sold %s for $%d!", car.Name, refund),
+		Profile = ProfileService.DeepCopy(profile),
+	}
+end
+
 function ShopService.UpdateCosmetics(player: Player, cosmetics: any)
 	if type(cosmetics) ~= "table" then
 		return { Success = false }
@@ -177,8 +239,36 @@ function ShopService.UpdateCosmetics(player: Player, cosmetics: any)
 		slot.Cosmetics.Spoiler = cosmetics.Spoiler
 	end
 
+	if type(cosmetics.Livery) == "string" and GameConfig.FindLiveryByCode(cosmetics.Livery) then
+		slot.Cosmetics.Livery = cosmetics.Livery
+	end
+
+	if type(cosmetics.UnderglowEnabled) == "boolean" then
+		slot.Cosmetics.UnderglowEnabled = cosmetics.UnderglowEnabled
+	end
+
+	if type(cosmetics.UnderglowColor) == "table" and #cosmetics.UnderglowColor >= 3 then
+		local r = tonumber(cosmetics.UnderglowColor[1])
+		local g = tonumber(cosmetics.UnderglowColor[2])
+		local b = tonumber(cosmetics.UnderglowColor[3])
+		if r and g and b then
+			slot.Cosmetics.UnderglowColor = {
+				math.clamp(math.floor(r), 0, 255),
+				math.clamp(math.floor(g), 0, 255),
+				math.clamp(math.floor(b), 0, 255),
+			}
+		end
+	end
+
+	if type(cosmetics.TireLettering) == "string" and GameConfig.FindTireLetteringByCode(cosmetics.TireLettering) then
+		slot.Cosmetics.TireLettering = cosmetics.TireLettering
+	end
+
 	if type(cosmetics.RideHeight) == "number" then
-		slot.Cosmetics.RideHeight = math.clamp(cosmetics.RideHeight, -0.45, 0.35)
+		local susPart = GameConfig.GetUpgrade("Suspension", slot.Equipped.Suspension or "sus_0")
+		local minRH = if susPart and susPart.StanceMin then susPart.StanceMin else -0.45
+		local maxRH = if susPart and susPart.StanceMax then susPart.StanceMax else 0.35
+		slot.Cosmetics.RideHeight = math.clamp(cosmetics.RideHeight, minRH, maxRH)
 	end
 
 	ProfileService.MarkDirty(player)
@@ -205,6 +295,16 @@ function ShopService.UpdateTuning(player: Player, tuning: any)
 
 	if type(tuning.FinalDrive) == "number" then
 		slot.Tuning.FinalDrive = math.clamp(math.floor(tuning.FinalDrive * 100 + 0.5) / 100, 2.0, 5.5)
+	end
+
+	if type(tuning.TwoStepRPM) == "number" then
+		local ecu = GameConfig.GetUpgrade("ECU", slot.Equipped.ECU or "ecu_0")
+		if ecu and ecu.HasTwoStep then
+			local raw = math.floor(tuning.TwoStepRPM / 50 + 0.5) * 50
+			slot.Tuning.TwoStepRPM = if raw >= 2500 then math.clamp(raw, 2500, 10500) else 0
+		else
+			slot.Tuning.TwoStepRPM = 0
+		end
 	end
 
 	ProfileService.MarkDirty(player)

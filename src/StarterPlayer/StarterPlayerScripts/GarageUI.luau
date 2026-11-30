@@ -10,9 +10,11 @@ local CarPhysics = require(Modules:WaitForChild("CarPhysics"))
 local GarageUI = {}
 
 export type GarageCallbacks = {
-	OnStartRace: (opponentId: string, distanceName: string, isAuto: boolean) -> (),
+	OnStartRace: (opponentId: string, trackId: string, distanceName: string, isAuto: boolean) -> (),
+	OnSelectTrack: ((trackId: string) -> ())?,
 	OnBuyOrEquipUpgrade: (category: string, upgradeId: string) -> (),
 	OnBuyOrSelectCar: (carId: string) -> (),
+	OnSellCar: ((carId: string) -> ())?,
 	OnUpdateCosmetics: (cosmetics: any) -> (),
 	OnUpdateTuning: (tuning: any) -> (),
 	OnStartDyno: () -> (),
@@ -53,8 +55,12 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 	local currentProfile: any = GameConfig.CreateDefaultProfile()
 	local activeTab: string? = nil
 	local selectedPartCategory = "Engine"
+	local selectedTrackId = "alpine_highway"
 	local selectedDistance = "1/4 Mile"
 	local isAutoTrans = false
+	local selectedClassFilter = "ALL"
+	local carouselIndex = 1
+	local confirmSellCarId: string? = nil
 
 	-----------------------------------------------------------------
 	-- TOP HEADER BAR
@@ -233,35 +239,108 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 	local function buildRacePanel()
 		panelTitle.Text = "DRAG RACE SETUP"
 
-		-- Distance + Transmission toggles
-		local optRow = Instance.new("Frame")
-		optRow.Size = UDim2.new(1, -4, 0, 44)
-		optRow.BackgroundTransparency = 1
-		optRow.Parent = panelBody
+		local activeTrack = GameConfig.GetTrackById(selectedTrackId)
+		if not GameConfig.TrackSupportsDistance(activeTrack.Id, selectedDistance) then
+			selectedDistance = GameConfig.GetTrackDefaultDistance(activeTrack.Id)
+		end
 
-		local distBtn = Instance.new("TextButton")
-		distBtn.Size = UDim2.new(0.48, 0, 1, 0)
-		distBtn.BackgroundColor3 = Color3.fromRGB(36, 52, 82)
-		distBtn.Font = Enum.Font.GothamBold
-		distBtn.Text = "TRACK: " .. selectedDistance
-		distBtn.TextColor3 = Color3.fromRGB(145, 215, 255)
-		distBtn.TextSize = 13
-		distBtn.Parent = optRow
-		corner(distBtn, 8)
-		distBtn.MouseButton1Click:Connect(function()
-			selectedDistance = if selectedDistance == "1/4 Mile" then "1/8 Mile" else "1/4 Mile"
-			renderActivePanel()
-		end)
+		-- Track selector header + 2x3 grid of all 6 biomes
+		local trkHdr = Instance.new("TextLabel")
+		trkHdr.Size = UDim2.new(1, -4, 0, 20)
+		trkHdr.BackgroundTransparency = 1
+		trkHdr.Font = Enum.Font.GothamBold
+		trkHdr.TextXAlignment = Enum.TextXAlignment.Left
+		trkHdr.Text = "SELECT TRACK BIOME"
+		trkHdr.TextColor3 = Color3.fromRGB(165, 190, 230)
+		trkHdr.TextSize = 12
+		trkHdr.Parent = panelBody
 
+		local trkGrid = Instance.new("Frame")
+		trkGrid.Size = UDim2.new(1, -4, 0, 114)
+		trkGrid.BackgroundTransparency = 1
+		trkGrid.Parent = panelBody
+
+		for idx, trk in ipairs(GameConfig.TRACKS) do
+			local col = (idx - 1) % 2
+			local row = math.floor((idx - 1) / 2)
+			local isSel = (trk.Id == activeTrack.Id)
+			local tb = Instance.new("TextButton")
+			tb.Size = UDim2.new(0.49, 0, 0, 34)
+			tb.Position = UDim2.new(col * 0.51, 0, 0, row * 38)
+			tb.BackgroundColor3 = if isSel then Color3.fromRGB(45, 92, 145) else Color3.fromRGB(28, 34, 50)
+			tb.Font = Enum.Font.GothamBold
+			tb.Text = string.format("%s (%.2fx)", trk.ShortName or trk.Name, trk.GripMult or 1.0)
+			tb.TextColor3 = if isSel then Color3.fromRGB(255, 240, 145) else Color3.fromRGB(205, 218, 240)
+			tb.TextSize = 11
+			tb.Parent = trkGrid
+			corner(tb, 7)
+			if isSel then
+				stroke(tb, Color3.fromRGB(115, 205, 255), 1.5)
+			end
+			tb.MouseButton1Click:Connect(function()
+				selectedTrackId = trk.Id
+				if not GameConfig.TrackSupportsDistance(trk.Id, selectedDistance) then
+					selectedDistance = GameConfig.GetTrackDefaultDistance(trk.Id)
+				end
+				if callbacks.OnSelectTrack then
+					callbacks.OnSelectTrack(trk.Id)
+				end
+				renderActivePanel()
+			end)
+		end
+
+		-- Active Track physics & weather summary strip
+		local trkInfo = Instance.new("TextLabel")
+		trkInfo.Size = UDim2.new(1, -4, 0, 26)
+		trkInfo.BackgroundColor3 = Color3.fromRGB(20, 25, 38)
+		trkInfo.Font = Enum.Font.Code
+		trkInfo.Text = string.format(
+			"GRIP %.2fx | AIR %.2fx | AERO %.2fx | %s",
+			activeTrack.GripMult or 1.0,
+			activeTrack.AirDensity or 1.0,
+			activeTrack.AeroMult or 1.0,
+			string.upper(activeTrack.Weather or "Clear")
+		)
+		trkInfo.TextColor3 = Color3.fromRGB(155, 220, 255)
+		trkInfo.TextSize = 11
+		trkInfo.Parent = panelBody
+		corner(trkInfo, 6)
+
+		-- Distance selector filtered strictly to the active track's supported distances!
+		local distRow = Instance.new("Frame")
+		distRow.Size = UDim2.new(1, -4, 0, 36)
+		distRow.BackgroundTransparency = 1
+		distRow.Parent = panelBody
+
+		local distCount = math.max(1, #activeTrack.Distances)
+		local btnW = (1 / distCount) - 0.02
+		for idx, dName in ipairs(activeTrack.Distances) do
+			local isActive = (dName == selectedDistance)
+			local db = Instance.new("TextButton")
+			db.Size = UDim2.new(btnW, 0, 1, 0)
+			db.Position = UDim2.new((idx - 1) * (1 / distCount), 0, 0, 0)
+			db.BackgroundColor3 = if isActive then Color3.fromRGB(240, 168, 40) else Color3.fromRGB(32, 38, 56)
+			db.Font = Enum.Font.GothamBlack
+			db.Text = string.upper(dName)
+			db.TextColor3 = if isActive then Color3.fromRGB(18, 20, 28) else Color3.fromRGB(205, 218, 240)
+			db.TextSize = 12
+			db.Parent = distRow
+			corner(db, 7)
+			db.MouseButton1Click:Connect(function()
+				selectedDistance = dName
+				renderActivePanel()
+			end)
+		end
+
+		-- Transmission toggle
 		local transBtn = Instance.new("TextButton")
-		transBtn.Size = UDim2.new(0.48, 0, 1, 0)
-		transBtn.Position = UDim2.new(0.52, 0, 0, 0)
+		transBtn.Size = UDim2.new(1, -4, 0, 36)
 		transBtn.BackgroundColor3 = Color3.fromRGB(42, 48, 68)
 		transBtn.Font = Enum.Font.GothamBold
-		transBtn.Text = if isAutoTrans then "TRANS: EASY AUTO" else "TRANS: MANUAL (PCR)"
+		transBtn.Text = if isAutoTrans then "TRANSMISSION: EASY AUTO" else "TRANSMISSION: MANUAL SHIFT (PCR)"
 		transBtn.TextColor3 = Color3.fromRGB(255, 220, 105)
 		transBtn.TextSize = 13
-		transBtn.Parent = optRow
+		transBtn.Parent = panelBody
 		corner(transBtn, 8)
 		transBtn.MouseButton1Click:Connect(function()
 			isAutoTrans = not isAutoTrans
@@ -299,10 +378,9 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 			diffTag.Parent = card
 			corner(diffTag, 5)
 
-			local distScale = if selectedDistance == "1/8 Mile" then 0.72 else 1.0
-			local etText = if selectedDistance == "1/8 Mile"
-				then string.format("TARGET: ~%.2fs", opp.TargetQuarterET * 0.65)
-				else string.format("TARGET: ~%.2fs", opp.TargetQuarterET)
+			local distScale = GameConfig.TRACK.DISTANCE_REWARD_SCALE[selectedDistance] or 1.0
+			local estTargetET = CarPhysics.ComputeOpponentTargetET(opp.TargetQuarterET, selectedDistance, activeTrack)
+			local etText = string.format("TARGET: ~%.2fs", estTargetET)
 			local infoLbl = Instance.new("TextLabel")
 			infoLbl.Size = UDim2.new(0.62, 0, 0, 24)
 			infoLbl.Position = UDim2.new(0, 12, 0, 64)
@@ -327,7 +405,7 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 			goBtn.MouseButton1Click:Connect(function()
 				panel.Visible = false
 				activeTab = nil
-				callbacks.OnStartRace(opp.Id, selectedDistance, isAutoTrans)
+				callbacks.OnStartRace(opp.Id, activeTrack.Id, selectedDistance, isAutoTrans)
 			end)
 		end
 	end
@@ -337,24 +415,24 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 		local slot = GameConfig.GetCarSlot(currentProfile)
 		panelTitle.Text = "PARTS: " .. string.upper(activeCar.Name)
 
-		-- Category selector row (2 rows of 3)
+		-- Category selector row (2 rows of 4 for all 8 categories!)
 		local catGrid = Instance.new("Frame")
 		catGrid.Size = UDim2.new(1, -4, 0, 74)
 		catGrid.BackgroundTransparency = 1
 		catGrid.Parent = panelBody
 
 		for idx, cat in ipairs(GameConfig.UPGRADE_CATEGORIES) do
-			local col = (idx - 1) % 3
-			local row = math.floor((idx - 1) / 3)
+			local col = (idx - 1) % 4
+			local row = math.floor((idx - 1) / 4)
 			local b = Instance.new("TextButton")
-			b.Size = UDim2.new(0.32, 0, 0, 32)
-			b.Position = UDim2.new(col * 0.34, 0, 0, row * 38)
+			b.Size = UDim2.new(0.24, 0, 0, 32)
+			b.Position = UDim2.new(col * 0.253, 0, 0, row * 38)
 			local active = (cat == selectedPartCategory)
 			b.BackgroundColor3 = if active then Color3.fromRGB(245, 175, 45) else Color3.fromRGB(32, 38, 54)
 			b.Font = Enum.Font.GothamBold
 			b.Text = string.upper(cat)
 			b.TextColor3 = if active then Color3.fromRGB(18, 20, 28) else Color3.fromRGB(210, 220, 240)
-			b.TextSize = 12
+			b.TextSize = 11
 			b.Parent = catGrid
 			corner(b, 7)
 			b.MouseButton1Click:Connect(function()
@@ -385,7 +463,7 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 			nameLbl.TextXAlignment = Enum.TextXAlignment.Left
 			nameLbl.Text = item.Name
 			nameLbl.TextColor3 = Color3.fromRGB(242, 246, 255)
-			nameLbl.TextSize = 16
+			nameLbl.TextSize = 15
 			nameLbl.Parent = card
 
 			local specs = {}
@@ -401,11 +479,20 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 			if item.Redline and item.Redline > 0 then
 				table.insert(specs, "+" .. item.Redline .. " RPM")
 			end
+			if item.HasTwoStep then
+				table.insert(specs, "2-STEP")
+			end
 			if item.Weight and item.Weight ~= 0 then
 				table.insert(specs, string.format("%+d LBS", item.Weight))
 			end
 			if item.ShotHP and item.ShotHP > 0 then
 				table.insert(specs, "+" .. item.ShotHP .. " NOS HP")
+			end
+			if item.LaunchTransfer and item.LaunchTransfer > 0 then
+				table.insert(specs, string.format("+%.0f%% LAUNCH", item.LaunchTransfer * 100))
+			end
+			if item.FlameScale and item.FlameScale > 1.0 then
+				table.insert(specs, string.format("%.1fx FLAME", item.FlameScale))
 			end
 			if #specs == 0 then
 				table.insert(specs, "Factory Standard")
@@ -536,7 +623,90 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 			end)
 		end
 
-		addSectionHeader("SUSPENSION RIDE HEIGHT (STANCE)")
+		addSectionHeader("LIVERIES & RACING STRIPES")
+		local livGrid = Instance.new("Frame")
+		livGrid.Size = UDim2.new(1, -4, 0, 122)
+		livGrid.BackgroundTransparency = 1
+		livGrid.Parent = panelBody
+
+		for i, liv in ipairs(GameConfig.LIVERIES) do
+			local col = (i - 1) % 2
+			local row = math.floor((i - 1) / 2)
+			local active = (slot.Cosmetics.Livery or "none") == liv.Code
+			local b = Instance.new("TextButton")
+			b.Size = UDim2.new(0.48, 0, 0, 34)
+			b.Position = UDim2.new(col * 0.52, 0, 0, row * 40)
+			b.BackgroundColor3 = if active then Color3.fromRGB(55, 165, 110) else Color3.fromRGB(32, 38, 56)
+			b.Font = Enum.Font.GothamBold
+			b.Text = liv.Name
+			b.TextColor3 = Color3.fromRGB(240, 245, 255)
+			b.TextSize = 12
+			b.Parent = livGrid
+			corner(b, 8)
+			b.MouseButton1Click:Connect(function()
+				callbacks.OnUpdateCosmetics({ Livery = liv.Code })
+			end)
+		end
+
+		addSectionHeader("UNDERGLOW NEON KIT")
+		local ugRow = Instance.new("Frame")
+		ugRow.Size = UDim2.new(1, -4, 0, 42)
+		ugRow.BackgroundTransparency = 1
+		ugRow.Parent = panelBody
+
+		local ugOn = slot.Cosmetics.UnderglowEnabled == true
+		local ugToggle = Instance.new("TextButton")
+		ugToggle.Size = UDim2.new(0, 74, 0, 36)
+		ugToggle.BackgroundColor3 = if ugOn then Color3.fromRGB(45, 180, 115) else Color3.fromRGB(58, 64, 82)
+		ugToggle.Font = Enum.Font.GothamBlack
+		ugToggle.Text = if ugOn then "ON" else "OFF"
+		ugToggle.TextColor3 = Color3.fromRGB(255, 255, 255)
+		ugToggle.TextSize = 13
+		ugToggle.Parent = ugRow
+		corner(ugToggle, 8)
+		ugToggle.MouseButton1Click:Connect(function()
+			callbacks.OnUpdateCosmetics({ UnderglowEnabled = not ugOn })
+		end)
+
+		for i, uc in ipairs(GameConfig.UNDERGLOW_COLORS) do
+			local sw = Instance.new("TextButton")
+			sw.Size = UDim2.new(0, 44, 0, 34)
+			sw.Position = UDim2.new(0, 82 + (i - 1) * 50, 0, 1)
+			sw.BackgroundColor3 = Color3.fromRGB(uc.RGB[1], uc.RGB[2], uc.RGB[3])
+			sw.Text = ""
+			sw.Parent = ugRow
+			corner(sw, 8)
+			stroke(sw, Color3.fromRGB(235, 240, 250), 1.5)
+			sw.MouseButton1Click:Connect(function()
+				callbacks.OnUpdateCosmetics({ UnderglowEnabled = true, UnderglowColor = uc.RGB })
+			end)
+		end
+
+		addSectionHeader("RACE TIRE LETTERING")
+		local tlGrid = Instance.new("Frame")
+		tlGrid.Size = UDim2.new(1, -4, 0, 40)
+		tlGrid.BackgroundTransparency = 1
+		tlGrid.Parent = panelBody
+
+		for i, tl in ipairs(GameConfig.TIRE_LETTERING) do
+			local active = (slot.Cosmetics.TireLettering or "none") == tl.Code
+			local b = Instance.new("TextButton")
+			b.Size = UDim2.new(0.235, 0, 0, 34)
+			b.Position = UDim2.new((i - 1) * 0.255, 0, 0, 0)
+			b.BackgroundColor3 = if active then Color3.fromRGB(55, 165, 110) else Color3.fromRGB(32, 38, 56)
+			b.Font = Enum.Font.GothamBold
+			b.Text = tl.Name
+			b.TextColor3 = Color3.fromRGB(240, 245, 255)
+			b.TextSize = 11
+			b.Parent = tlGrid
+			corner(b, 7)
+			b.MouseButton1Click:Connect(function()
+				callbacks.OnUpdateCosmetics({ TireLettering = tl.Code })
+			end)
+		end
+
+		local carStats = CarPhysics.ComputeStats(currentProfile)
+		addSectionHeader(string.format("SUSPENSION STANCE (%.1f\" to %+.1f\")", carStats.StanceMin * 10, carStats.StanceMax * 10))
 		local stanceRow = Instance.new("Frame")
 		stanceRow.Size = UDim2.new(1, -4, 0, 46)
 		stanceRow.BackgroundColor3 = Color3.fromRGB(24, 29, 44)
@@ -565,7 +735,7 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 		lowerBtn.Parent = stanceRow
 		corner(lowerBtn, 6)
 		lowerBtn.MouseButton1Click:Connect(function()
-			callbacks.OnUpdateCosmetics({ RideHeight = math.max(-0.45, rh - 0.1) })
+			callbacks.OnUpdateCosmetics({ RideHeight = math.max(carStats.StanceMin, rh - 0.1) })
 		end)
 
 		local raiseBtn = Instance.new("TextButton")
@@ -579,26 +749,220 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 		raiseBtn.Parent = stanceRow
 		corner(raiseBtn, 6)
 		raiseBtn.MouseButton1Click:Connect(function()
-			callbacks.OnUpdateCosmetics({ RideHeight = math.min(0.35, rh + 0.1) })
+			callbacks.OnUpdateCosmetics({ RideHeight = math.min(carStats.StanceMax, rh + 0.1) })
 		end)
 	end
 
+	local function estimateClientSellValue(carId: string): number
+		local car = GameConfig.GetCarById(carId)
+		local val = math.floor((car.Price or 0) * 0.60)
+		local slot = currentProfile.GarageSlots and currentProfile.GarageSlots[carId]
+		if type(slot) == "table" and type(slot.OwnedUpgrades) == "table" then
+			for upgId, isOwned in pairs(slot.OwnedUpgrades) do
+				if isOwned == true then
+					local part = GameConfig.FindUpgradeAnyCategory(upgId)
+					if part and (part.Price or 0) > 0 then
+						val += math.floor(part.Price * 0.50)
+					end
+				end
+			end
+		end
+		return val
+	end
+
 	local function buildCarsPanel()
-		panelTitle.Text = "CAR DEALERSHIP & GARAGE"
+		panelTitle.Text = "GARAGE CAROUSEL & DEALERSHIP"
+
+		-- Collect owned cars in catalog order for the Garage Carousel
+		local ownedList = {}
 		for _, car in ipairs(GameConfig.CARS) do
+			local isOwned = (currentProfile.GarageSlots and currentProfile.GarageSlots[car.Id] ~= nil)
+				or (currentProfile.OwnedCars and currentProfile.OwnedCars[car.Id] == true)
+			if isOwned then
+				table.insert(ownedList, car)
+			end
+		end
+		if #ownedList == 0 then
+			table.insert(ownedList, GameConfig.CARS[1])
+		end
+		if carouselIndex > #ownedList then
+			carouselIndex = 1
+		elseif carouselIndex < 1 then
+			carouselIndex = #ownedList
+		end
+
+		local cCar = ownedList[carouselIndex]
+		local cStats = CarPhysics.ComputeStats(currentProfile, cCar.Id)
+		local cSlot = GameConfig.GetCarSlot(currentProfile, cCar.Id)
+		local isDriving = (currentProfile.SelectedCar == cCar.Id)
+
+		-- MY GARAGE CAROUSEL CARD
+		local garageCard = Instance.new("Frame")
+		garageCard.Size = UDim2.new(1, -4, 0, 128)
+		garageCard.BackgroundColor3 = Color3.fromRGB(22, 34, 48)
+		garageCard.Parent = panelBody
+		corner(garageCard, 10)
+		stroke(garageCard, Color3.fromRGB(90, 175, 255), 2)
+
+		local gHeader = Instance.new("TextLabel")
+		gHeader.Size = UDim2.new(1, -24, 0, 20)
+		gHeader.Position = UDim2.new(0, 12, 0, 6)
+		gHeader.BackgroundTransparency = 1
+		gHeader.Font = Enum.Font.GothamBlack
+		gHeader.TextXAlignment = Enum.TextXAlignment.Left
+		gHeader.Text = string.format("MY GARAGE (%d / %d OWNED)", carouselIndex, #ownedList)
+		gHeader.TextColor3 = Color3.fromRGB(130, 210, 255)
+		gHeader.TextSize = 11
+		gHeader.Parent = garageCard
+
+		local gName = Instance.new("TextLabel")
+		gName.Size = UDim2.new(1, -96, 0, 24)
+		gName.Position = UDim2.new(0, 48, 0, 28)
+		gName.BackgroundTransparency = 1
+		gName.Font = Enum.Font.GothamBlack
+		gName.Text = string.format("[%s] %s (%s)", cStats.ClassLetter, cCar.Name, cStats.Drivetrain)
+		gName.TextColor3 = Color3.fromRGB(255, 232, 110)
+		gName.TextSize = 14
+		gName.Parent = garageCard
+
+		local bestQ = if (cSlot.BestQuarterET or 99) < 90 then string.format("%.3fs", cSlot.BestQuarterET) else "--"
+		local bestE = if (cSlot.BestEighthET or 99) < 90 then string.format("%.3fs", cSlot.BestEighthET) else "--"
+		local gStats = Instance.new("TextLabel")
+		gStats.Size = UDim2.new(1, -96, 0, 22)
+		gStats.Position = UDim2.new(0, 48, 0, 52)
+		gStats.BackgroundTransparency = 1
+		gStats.Font = Enum.Font.Code
+		gStats.Text = string.format("%d HP | %d LBS | 1/4: %s | 1/8: %s", cStats.TotalHP, cStats.Weight, bestQ, bestE)
+		gStats.TextColor3 = Color3.fromRGB(210, 230, 250)
+		gStats.TextSize = 11
+		gStats.Parent = garageCard
+
+		local prevBtn = Instance.new("TextButton")
+		prevBtn.Size = UDim2.new(0, 34, 0, 44)
+		prevBtn.Position = UDim2.new(0, 8, 0, 28)
+		prevBtn.BackgroundColor3 = Color3.fromRGB(40, 52, 74)
+		prevBtn.Font = Enum.Font.GothamBlack
+		prevBtn.Text = "<"
+		prevBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+		prevBtn.TextSize = 18
+		prevBtn.Parent = garageCard
+		corner(prevBtn, 7)
+		prevBtn.MouseButton1Click:Connect(function()
+			confirmSellCarId = nil
+			carouselIndex = if carouselIndex <= 1 then #ownedList else (carouselIndex - 1)
+			renderActivePanel()
+		end)
+
+		local nextBtn = Instance.new("TextButton")
+		nextBtn.Size = UDim2.new(0, 34, 0, 44)
+		nextBtn.Position = UDim2.new(1, -42, 0, 28)
+		nextBtn.BackgroundColor3 = Color3.fromRGB(40, 52, 74)
+		nextBtn.Font = Enum.Font.GothamBlack
+		nextBtn.Text = ">"
+		nextBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+		nextBtn.TextSize = 18
+		nextBtn.Parent = garageCard
+		corner(nextBtn, 7)
+		nextBtn.MouseButton1Click:Connect(function()
+			confirmSellCarId = nil
+			carouselIndex = if carouselIndex >= #ownedList then 1 else (carouselIndex + 1)
+			renderActivePanel()
+		end)
+
+		local driveBtn = Instance.new("TextButton")
+		driveBtn.Size = UDim2.new(0.46, 0, 0, 34)
+		driveBtn.Position = UDim2.new(0, 12, 1, -42)
+		driveBtn.BackgroundColor3 = if isDriving then Color3.fromRGB(45, 145, 85) else Color3.fromRGB(55, 125, 225)
+		driveBtn.Font = Enum.Font.GothamBlack
+		driveBtn.Text = if isDriving then "DRIVING NOW" else "SWITCH & DRIVE"
+		driveBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+		driveBtn.TextSize = 12
+		driveBtn.Parent = garageCard
+		corner(driveBtn, 7)
+		driveBtn.MouseButton1Click:Connect(function()
+			if not isDriving then
+				confirmSellCarId = nil
+				callbacks.OnBuyOrSelectCar(cCar.Id)
+			end
+		end)
+
+		local sellVal = estimateClientSellValue(cCar.Id)
+		local canSell = (#ownedList > 1)
+		local isConfirming = (confirmSellCarId == cCar.Id)
+		local sellBtn = Instance.new("TextButton")
+		sellBtn.Size = UDim2.new(0.46, 0, 0, 34)
+		sellBtn.Position = UDim2.new(0.51, 0, 1, -42)
+		sellBtn.BackgroundColor3 = if not canSell
+			then Color3.fromRGB(52, 56, 68)
+			elseif isConfirming then Color3.fromRGB(220, 48, 58)
+			else Color3.fromRGB(135, 58, 68)
+		sellBtn.Font = Enum.Font.GothamBlack
+		sellBtn.Text = if not canSell
+			then "CANNOT SELL LAST"
+			elseif isConfirming then ("CONFIRM SELL +" .. formatMoney(sellVal))
+			else ("SELL +" .. formatMoney(sellVal))
+		sellBtn.TextColor3 = if canSell then Color3.fromRGB(255, 240, 240) else Color3.fromRGB(150, 155, 168)
+		sellBtn.TextSize = 11
+		sellBtn.Parent = garageCard
+		corner(sellBtn, 7)
+		sellBtn.MouseButton1Click:Connect(function()
+			if not canSell then
+				return
+			end
+			if isConfirming then
+				confirmSellCarId = nil
+				if callbacks.OnSellCar then
+					callbacks.OnSellCar(cCar.Id)
+				end
+			else
+				confirmSellCarId = cCar.Id
+				renderActivePanel()
+			end
+		end)
+
+		-- DEALERSHIP CLASS FILTER BAR (ALL, D, C, B, A, S, R1, R2, X)
+		local classes = { "ALL", "D", "C", "B", "A", "S", "R1", "R2", "X" }
+		local filterRow = Instance.new("Frame")
+		filterRow.Size = UDim2.new(1, -4, 0, 32)
+		filterRow.BackgroundTransparency = 1
+		filterRow.Parent = panelBody
+		for idx, cls in ipairs(classes) do
+			local fb = Instance.new("TextButton")
+			fb.Size = UDim2.new(0.104, 0, 1, 0)
+			fb.Position = UDim2.new((idx - 1) * 0.111, 0, 0, 0)
+			local isAct = (selectedClassFilter == cls)
+			fb.BackgroundColor3 = if isAct then Color3.fromRGB(245, 175, 45) else Color3.fromRGB(30, 36, 52)
+			fb.Font = Enum.Font.GothamBlack
+			fb.Text = cls
+			fb.TextColor3 = if isAct then Color3.fromRGB(18, 20, 28) else Color3.fromRGB(200, 214, 238)
+			fb.TextSize = 11
+			fb.Parent = filterRow
+			corner(fb, 6)
+			fb.MouseButton1Click:Connect(function()
+				selectedClassFilter = cls
+				renderActivePanel()
+			end)
+		end
+
+		-- DEALERSHIP CATALOG CARDS (24 Cars!)
+		for _, car in ipairs(GameConfig.CARS) do
+			if selectedClassFilter ~= "ALL" and car.Class ~= selectedClassFilter then
+				continue
+			end
+
 			local owned = (currentProfile.GarageSlots and currentProfile.GarageSlots[car.Id] ~= nil)
 				or (currentProfile.OwnedCars and currentProfile.OwnedCars[car.Id] == true)
 			local selected = currentProfile.SelectedCar == car.Id
 
 			local card = Instance.new("Frame")
-			card.Size = UDim2.new(1, -4, 0, 106)
+			card.Size = UDim2.new(1, -4, 0, 108)
 			card.BackgroundColor3 = if selected then Color3.fromRGB(26, 48, 42) else Color3.fromRGB(24, 29, 44)
 			card.Parent = panelBody
 			corner(card, 10)
 			stroke(card, if selected then Color3.fromRGB(70, 225, 130) else Color3.fromRGB(58, 70, 98), 1.5)
 
 			local displayClass = car.Class
-			local statText = string.format("%d HP | %d LBS | %d RPM", car.BaseHP, car.BaseWeight, car.Redline)
+			local statText = string.format("%d HP | %d LBS | %s | %d RPM", car.BaseHP, car.BaseWeight, car.Drivetrain or "RWD", car.Redline)
 			if owned then
 				local builtStats = CarPhysics.ComputeStats(currentProfile, car.Id)
 				local carSlot = GameConfig.GetCarSlot(currentProfile, car.Id)
@@ -606,7 +970,7 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 				local bestStr = if (carSlot.BestQuarterET or 99) < 90
 					then string.format(" | %.2fs", carSlot.BestQuarterET)
 					else ""
-				statText = string.format("%d HP | %d LBS%s", builtStats.TotalHP, builtStats.Weight, bestStr)
+				statText = string.format("%d HP | %d LBS | %s%s", builtStats.TotalHP, builtStats.Weight, builtStats.Drivetrain, bestStr)
 			end
 
 			local nameLbl = Instance.new("TextLabel")
@@ -617,7 +981,7 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 			nameLbl.TextXAlignment = Enum.TextXAlignment.Left
 			nameLbl.Text = string.format("[%s] %s", displayClass, car.Name)
 			nameLbl.TextColor3 = Color3.fromRGB(245, 248, 255)
-			nameLbl.TextSize = 16
+			nameLbl.TextSize = 15
 			nameLbl.Parent = card
 
 			local statLbl = Instance.new("TextLabel")
@@ -628,7 +992,7 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 			statLbl.TextXAlignment = Enum.TextXAlignment.Left
 			statLbl.Text = statText
 			statLbl.TextColor3 = Color3.fromRGB(145, 210, 255)
-			statLbl.TextSize = 12
+			statLbl.TextSize = 11
 			statLbl.Parent = card
 
 			local descLbl = Instance.new("TextLabel")
@@ -668,6 +1032,7 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 
 			btn.MouseButton1Click:Connect(function()
 				if not selected then
+					confirmSellCarId = nil
 					callbacks.OnBuyOrSelectCar(car.Id)
 				end
 			end)
@@ -689,12 +1054,95 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 		tip.Parent = panelBody
 
 		local slot = GameConfig.GetCarSlot(currentProfile)
+		local stats = CarPhysics.ComputeStats(currentProfile)
 		local draft: { [string]: number } = {}
 		for g = 1, 6 do
 			local gKey = "G" .. tostring(g)
 			draft[gKey] = slot.Tuning[gKey] or GameConfig.DEFAULT_GEAR_RATIOS[gKey]
 		end
 		draft.FinalDrive = slot.Tuning.FinalDrive or GameConfig.DEFAULT_GEAR_RATIOS.FinalDrive
+		draft.TwoStepRPM = tonumber(slot.Tuning.TwoStepRPM) or 0
+
+		-- 2-STEP LAUNCH CONTROL RPM CARD (Unlocked at ECU Stage 2+)
+		local twoStepFrame = Instance.new("Frame")
+		twoStepFrame.Size = UDim2.new(1, -4, 0, 56)
+		twoStepFrame.BackgroundColor3 = if stats.HasTwoStep then Color3.fromRGB(22, 38, 48) else Color3.fromRGB(28, 30, 40)
+		twoStepFrame.Parent = panelBody
+		corner(twoStepFrame, 8)
+		stroke(twoStepFrame, if stats.HasTwoStep then Color3.fromRGB(70, 215, 175) else Color3.fromRGB(62, 68, 86), 1.5)
+
+		local tsLbl = Instance.new("TextLabel")
+		tsLbl.Size = UDim2.new(0.46, 0, 0, 22)
+		tsLbl.Position = UDim2.new(0, 10, 0, 6)
+		tsLbl.BackgroundTransparency = 1
+		tsLbl.Font = Enum.Font.GothamBlack
+		tsLbl.TextXAlignment = Enum.TextXAlignment.Left
+		tsLbl.Text = "2-STEP LAUNCH RPM"
+		tsLbl.TextColor3 = if stats.HasTwoStep then Color3.fromRGB(95, 245, 200) else Color3.fromRGB(150, 160, 180)
+		tsLbl.TextSize = 12
+		tsLbl.Parent = twoStepFrame
+
+		local tsValLbl = Instance.new("TextLabel")
+		tsValLbl.Size = UDim2.new(0.55, 0, 0, 22)
+		tsValLbl.Position = UDim2.new(0, 10, 0, 28)
+		tsValLbl.BackgroundTransparency = 1
+		tsValLbl.Font = Enum.Font.Code
+		tsValLbl.TextXAlignment = Enum.TextXAlignment.Left
+		tsValLbl.TextColor3 = Color3.fromRGB(255, 225, 95)
+		tsValLbl.TextSize = 14
+		tsValLbl.Parent = twoStepFrame
+
+		local function refreshTwoStepText()
+			if not stats.HasTwoStep then
+				tsValLbl.Text = "LOCKED — EQUIP ECU STAGE 2+"
+			elseif draft.TwoStepRPM < 2500 then
+				tsValLbl.Text = "OFF (TAP + TO ENABLE)"
+			else
+				tsValLbl.Text = string.format("%d RPM (ANTILAG ACTIVE)", draft.TwoStepRPM)
+			end
+		end
+		refreshTwoStepText()
+
+		if stats.HasTwoStep then
+			local tsMinBtn = Instance.new("TextButton")
+			tsMinBtn.Size = UDim2.new(0, 48, 0, 32)
+			tsMinBtn.Position = UDim2.new(1, -112, 0.5, -16)
+			tsMinBtn.BackgroundColor3 = Color3.fromRGB(58, 68, 95)
+			tsMinBtn.Font = Enum.Font.GothamBlack
+			tsMinBtn.Text = "-250"
+			tsMinBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+			tsMinBtn.TextSize = 12
+			tsMinBtn.Parent = twoStepFrame
+			corner(tsMinBtn, 6)
+			tsMinBtn.MouseButton1Click:Connect(function()
+				if draft.TwoStepRPM <= 2500 then
+					draft.TwoStepRPM = 0
+				else
+					draft.TwoStepRPM = math.max(2500, draft.TwoStepRPM - 250)
+				end
+				refreshTwoStepText()
+			end)
+
+			local tsPlusBtn = Instance.new("TextButton")
+			tsPlusBtn.Size = UDim2.new(0, 48, 0, 32)
+			tsPlusBtn.Position = UDim2.new(1, -56, 0.5, -16)
+			tsPlusBtn.BackgroundColor3 = Color3.fromRGB(58, 68, 95)
+			tsPlusBtn.Font = Enum.Font.GothamBlack
+			tsPlusBtn.Text = "+250"
+			tsPlusBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+			tsPlusBtn.TextSize = 12
+			tsPlusBtn.Parent = twoStepFrame
+			corner(tsPlusBtn, 6)
+			tsPlusBtn.MouseButton1Click:Connect(function()
+				local cap = math.floor((stats.Redline - 300) / 250) * 250
+				if draft.TwoStepRPM < 2500 then
+					draft.TwoStepRPM = math.min(cap, math.floor((stats.Redline * 0.68) / 250) * 250)
+				else
+					draft.TwoStepRPM = math.min(cap, draft.TwoStepRPM + 250)
+				end
+				refreshTwoStepText()
+			end)
+		end
 
 		local rows = {
 			{ Key = "G1", Label = "1ST GEAR", Min = 1.5, Max = 4.8 },
@@ -900,9 +1348,10 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 
 		cashLbl.Text = formatMoney(profile.Cash or 0)
 		carBadge.Text = string.format(
-			"[%s] %s  |  %d HP  |  %d LBS",
+			"[%s] %s (%s) | %d HP | %d LBS",
 			stats.ClassLetter,
 			string.upper(car.Name),
+			stats.Drivetrain,
 			stats.TotalHP,
 			stats.Weight
 		)

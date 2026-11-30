@@ -9,6 +9,7 @@ export type RaceHUDCallbacks = {
 	OnShiftUp: () -> (),
 	OnShiftDown: () -> (),
 	OnNosChanged: (pressed: boolean) -> (),
+	OnStageFromBurnout: (() -> ())?,
 	OnRaceAgain: () -> (),
 	OnReturnGarage: () -> (),
 }
@@ -58,14 +59,14 @@ function RaceHUD.Create(playerGui: PlayerGui, callbacks: RaceHUDCallbacks)
 	timerLbl.Parent = topBar
 
 	local distLbl = Instance.new("TextLabel")
-	distLbl.Size = UDim2.new(0, 140, 0, 22)
+	distLbl.Size = UDim2.new(0, 210, 0, 22)
 	distLbl.Position = UDim2.new(0, 14, 0, 6)
 	distLbl.BackgroundTransparency = 1
 	distLbl.Font = Enum.Font.GothamBold
 	distLbl.TextXAlignment = Enum.TextXAlignment.Left
-	distLbl.Text = "1/4 MILE"
+	distLbl.Text = "ALPINE HWY • 1/4 MILE"
 	distLbl.TextColor3 = Color3.fromRGB(145, 195, 255)
-	distLbl.TextSize = 14
+	distLbl.TextSize = 13
 	distLbl.Parent = topBar
 
 	local transLbl = Instance.new("TextLabel")
@@ -114,6 +115,80 @@ function RaceHUD.Create(playerGui: PlayerGui, callbacks: RaceHUDCallbacks)
 	stroke(exitBtn, Color3.fromRGB(90, 100, 125), 1.5)
 	exitBtn.MouseButton1Click:Connect(function()
 		callbacks.OnReturnGarage()
+	end)
+
+	-----------------------------------------------------------------
+	-- PRE-STAGE BURNOUT BOX GAUGE (SHOWN BEFORE STAGING)
+	-----------------------------------------------------------------
+	local burnoutFrame = Instance.new("Frame")
+	burnoutFrame.Name = "BurnoutBox"
+	burnoutFrame.Size = UDim2.new(0, 390, 0, 128)
+	burnoutFrame.Position = UDim2.new(0.5, -195, 0, 96)
+	burnoutFrame.BackgroundColor3 = Color3.fromRGB(16, 20, 30)
+	burnoutFrame.BackgroundTransparency = 0.08
+	burnoutFrame.Visible = false
+	burnoutFrame.Parent = gui
+	corner(burnoutFrame, 12)
+	stroke(burnoutFrame, Color3.fromRGB(255, 165, 45), 2)
+
+	local burnoutTitle = Instance.new("TextLabel")
+	burnoutTitle.Size = UDim2.new(1, -24, 0, 22)
+	burnoutTitle.Position = UDim2.new(0, 12, 0, 8)
+	burnoutTitle.BackgroundTransparency = 1
+	burnoutTitle.Font = Enum.Font.GothamBlack
+	burnoutTitle.Text = "BURNOUT BOX — HOLD [W] TO HEAT TIRES"
+	burnoutTitle.TextColor3 = Color3.fromRGB(255, 210, 75)
+	burnoutTitle.TextSize = 14
+	burnoutTitle.Parent = burnoutFrame
+
+	local tempTrack = Instance.new("Frame")
+	tempTrack.Size = UDim2.new(1, -28, 0, 22)
+	tempTrack.Position = UDim2.new(0, 14, 0, 36)
+	tempTrack.BackgroundColor3 = Color3.fromRGB(28, 34, 48)
+	tempTrack.Parent = burnoutFrame
+	corner(tempTrack, 6)
+
+	-- Highlighted optimal 85%-100% green zone
+	local optimalZone = Instance.new("Frame")
+	optimalZone.Size = UDim2.new(0.15, 0, 1, 0)
+	optimalZone.Position = UDim2.new(0.85, 0, 0, 0)
+	optimalZone.BackgroundColor3 = Color3.fromRGB(55, 220, 120)
+	optimalZone.BackgroundTransparency = 0.55
+	optimalZone.BorderSizePixel = 0
+	optimalZone.Parent = tempTrack
+	corner(optimalZone, 4)
+
+	local tempFill = Instance.new("Frame")
+	tempFill.Size = UDim2.new(0.22, 0, 1, 0)
+	tempFill.BackgroundColor3 = Color3.fromRGB(85, 185, 255)
+	tempFill.BorderSizePixel = 0
+	tempFill.Parent = tempTrack
+	corner(tempFill, 6)
+
+	local tempLbl = Instance.new("TextLabel")
+	tempLbl.Size = UDim2.new(1, -24, 0, 20)
+	tempLbl.Position = UDim2.new(0, 12, 0, 62)
+	tempLbl.BackgroundTransparency = 1
+	tempLbl.Font = Enum.Font.Code
+	tempLbl.Text = "TIRE TEMP: 22% (COLD)  |  AUTO-STAGE: 5.0s"
+	tempLbl.TextColor3 = Color3.fromRGB(210, 225, 248)
+	tempLbl.TextSize = 13
+	tempLbl.Parent = burnoutFrame
+
+	local stageNowBtn = Instance.new("TextButton")
+	stageNowBtn.Size = UDim2.new(0, 210, 0, 32)
+	stageNowBtn.Position = UDim2.new(0.5, -105, 1, -40)
+	stageNowBtn.BackgroundColor3 = Color3.fromRGB(45, 175, 95)
+	stageNowBtn.Font = Enum.Font.GothamBlack
+	stageNowBtn.Text = "ROLL TO STAGE [E]"
+	stageNowBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	stageNowBtn.TextSize = 14
+	stageNowBtn.Parent = burnoutFrame
+	corner(stageNowBtn, 8)
+	stageNowBtn.MouseButton1Click:Connect(function()
+		if callbacks.OnStageFromBurnout then
+			callbacks.OnStageFromBurnout()
+		end
 	end)
 
 	-----------------------------------------------------------------
@@ -464,13 +539,39 @@ function RaceHUD.Create(playerGui: PlayerGui, callbacks: RaceHUDCallbacks)
 		end
 	end
 
-	function hud.ConfigureRace(distName: string, isAuto: boolean, hasNos: boolean)
-		distLbl.Text = string.upper(distName)
+	function hud.ConfigureRace(distName: string, isAuto: boolean, hasNos: boolean, trackShortName: string?)
+		distLbl.Text = if trackShortName
+			then string.format("%s • %s", string.upper(trackShortName), string.upper(distName))
+			else string.upper(distName)
 		transLbl.Text = if isAuto then "AUTO TRANS" else "MANUAL [E/Q]"
 		nosBtn.Visible = hasNos
 		resultsBackdrop.Visible = false
+		burnoutFrame.Visible = false
 		treeFrame.Visible = true
 		hud.SetTreeState(0, false, false)
+	end
+
+	function hud.SetBurnoutVisible(visible: boolean)
+		burnoutFrame.Visible = visible
+		if visible then
+			treeFrame.Visible = false
+		end
+	end
+
+	function hud.UpdateBurnout(tireTemp: number, timeLeft: number)
+		local pct = math.clamp(tireTemp / 100, 0, 1)
+		tempFill.Size = UDim2.new(pct, 0, 1, 0)
+		local zoneText = "COLD"
+		if tireTemp >= 85 then
+			tempFill.BackgroundColor3 = Color3.fromRGB(65, 245, 130)
+			zoneText = "OPTIMAL (+14% GRIP!)"
+		elseif tireTemp >= 55 then
+			tempFill.BackgroundColor3 = Color3.fromRGB(255, 195, 55)
+			zoneText = "WARMING"
+		else
+			tempFill.BackgroundColor3 = Color3.fromRGB(85, 185, 255)
+		end
+		tempLbl.Text = string.format("TIRE TEMP: %d%% %s  |  %.1fs", math.floor(tireTemp + 0.5), zoneText, math.max(0, timeLeft))
 	end
 
 	function hud.SetTreeVisible(visible: boolean)
@@ -568,6 +669,7 @@ function RaceHUD.Create(playerGui: PlayerGui, callbacks: RaceHUDCallbacks)
 	function hud.ShowResults(res: {
 		Won: boolean,
 		FalseStart: boolean,
+		TrackName: string?,
 		OpponentName: string,
 		DistanceName: string,
 		PlayerET: number,
@@ -595,6 +697,7 @@ function RaceHUD.Create(playerGui: PlayerGui, callbacks: RaceHUDCallbacks)
 		recordBadge.Visible = res.NewRecord == true
 
 		local lines = {
+			string.format("TRACK:          %s", res.TrackName or "Alpine Frost Highway"),
 			string.format("DISTANCE:       %s", res.DistanceName),
 			string.format("OPPONENT:       %s", res.OpponentName),
 			"--------------------------------------",

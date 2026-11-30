@@ -18,6 +18,7 @@ local Remotes = ReplicatedStorage:WaitForChild("Remotes")
 local GameConfig = require(Modules:WaitForChild("GameConfig"))
 local CarPhysics = require(Modules:WaitForChild("CarPhysics"))
 local CarBuilder = require(Modules:WaitForChild("CarBuilder"))
+local TrackBuilder = require(Modules:WaitForChild("TrackBuilder"))
 
 local RaceHUD = require(script.Parent:WaitForChild("RaceHUD"))
 local GarageUI = require(script.Parent:WaitForChild("GarageUI"))
@@ -28,6 +29,7 @@ local GetPlayerData = Remotes:WaitForChild("GetPlayerData") :: RemoteFunction
 local BuyUpgrade = Remotes:WaitForChild("BuyUpgrade") :: RemoteFunction
 local BuyCar = Remotes:WaitForChild("BuyCar") :: RemoteFunction
 local SelectCar = Remotes:WaitForChild("SelectCar") :: RemoteFunction
+local SellCar = Remotes:WaitForChild("SellCar") :: RemoteFunction
 local UpdateCosmetics = Remotes:WaitForChild("UpdateCosmetics") :: RemoteFunction
 local UpdateTuning = Remotes:WaitForChild("UpdateTuning") :: RemoteFunction
 local SubmitRaceResult = Remotes:WaitForChild("SubmitRaceResult") :: RemoteFunction
@@ -38,47 +40,18 @@ local SubmitRaceResult = Remotes:WaitForChild("SubmitRaceResult") :: RemoteFunct
 local GARAGE_X = -120
 local GARAGE_Z = GameConfig.TRACK.LANE_PLAYER_Z
 local ROAD_Y = GameConfig.TRACK.ROAD_Y
+local BURNOUT_X = -17
+local BURNOUT_MAX_TIME = 5.5
 
-local mode: "GARAGE" | "DYNO" | "STAGING" | "RACING" | "FINISHED" = "GARAGE"
+local mode: "GARAGE" | "DYNO" | "BURNOUT" | "STAGING" | "RACING" | "FINISHED" = "GARAGE"
 local profile: any = GameConfig.CreateDefaultProfile()
 local stats = CarPhysics.ComputeStats(profile)
+local activeTrack: any = GameConfig.GetTrackById("alpine_highway")
 
 -- Dedicated local folder for spawned 3D cars
 local localCarsFolder = Instance.new("Folder")
 localCarsFolder.Name = "LocalRaceCars"
 localCarsFolder.Parent = workspace
-
--- Subtle falling pixel-snow volume that follows the highway camera outside the Garage
-local snowEmitterPart = Instance.new("Part")
-snowEmitterPart.Name = "WinterSnowVolume"
-snowEmitterPart.Size = Vector3.new(110, 2, 54)
-snowEmitterPart.Transparency = 1
-snowEmitterPart.Anchored = true
-snowEmitterPart.CanCollide = false
-snowEmitterPart.CastShadow = false
-snowEmitterPart.CFrame = CFrame.new(12, 22, 0)
-snowEmitterPart.Parent = localCarsFolder
-
-local snowParticles = Instance.new("ParticleEmitter")
-snowParticles.Name = "HighwaySnow"
-snowParticles.Enabled = false
-snowParticles.Color = ColorSequence.new(Color3.fromRGB(246, 250, 255))
-snowParticles.LightEmission = 0.25
-snowParticles.Size = NumberSequence.new({
-	NumberSequenceKeypoint.new(0, 0.22),
-	NumberSequenceKeypoint.new(1, 0.16),
-})
-snowParticles.Transparency = NumberSequence.new({
-	NumberSequenceKeypoint.new(0, 0.15),
-	NumberSequenceKeypoint.new(0.85, 0.2),
-	NumberSequenceKeypoint.new(1, 1),
-})
-snowParticles.Lifetime = NumberRange.new(2.0, 3.2)
-snowParticles.Speed = NumberRange.new(4, 7)
-snowParticles.Acceleration = Vector3.new(-16, -8, 0)
-snowParticles.EmissionDirection = Enum.NormalId.Bottom
-snowParticles.Rate = 65
-snowParticles.Parent = snowEmitterPart
 
 local playerRig: CarBuilder.CarRig? = nil
 local aiRig: CarBuilder.CarRig? = nil
@@ -96,10 +69,13 @@ local camShake = 0
 
 -- Race runtime state
 local raceSession = {
+	Track = GameConfig.GetTrackById("alpine_highway"),
 	Opponent = GameConfig.OPPONENTS[1],
 	DistanceName = "1/4 Mile",
 	TargetDistFt = 1320,
 	IsAuto = false,
+	BurnoutTimer = 0,
+	BurnoutCarX = BURNOUT_X,
 	StageTimer = 0,
 	GreenTime = 0,
 	ElapsedTime = 0,
@@ -140,13 +116,18 @@ local function rebuildPlayerCar()
 	stats = CarPhysics.ComputeStats(profile)
 	local carDef = GameConfig.GetCarById(profile.SelectedCar)
 	local slot = GameConfig.GetCarSlot(profile)
-	SoundController.SetCarProfile(carDef.Style, slot.Equipped.Engine, stats.MaxPSI)
+	SoundController.SetCarProfile(carDef.Style, slot.Equipped.Engine, stats.MaxPSI, carDef.SoundProfile, stats.ExhaustPitchMod)
 	playerRig = CarBuilder.Build({
 		CarId = profile.SelectedCar,
 		Paint = slot.Cosmetics.Paint,
 		RimColor = slot.Cosmetics.RimColor,
 		Spoiler = slot.Cosmetics.Spoiler,
 		RideHeight = slot.Cosmetics.RideHeight,
+		Livery = slot.Cosmetics.Livery,
+		UnderglowEnabled = slot.Cosmetics.UnderglowEnabled,
+		UnderglowColor = slot.Cosmetics.UnderglowColor,
+		TireLettering = slot.Cosmetics.TireLettering,
+		ExhaustFlameScale = stats.ExhaustFlameScale,
 		TurboVisual = stats.TurboVisual,
 		TireVisual = stats.TireVisual,
 	}, localCarsFolder)
@@ -213,15 +194,66 @@ local function startDynoRun()
 	garageUi.SetDynoDisplay(true, "DYNO PULL IN PROGRESS...", "SPOOLING ROLLERS...")
 end
 
-local function startRace(opponentId: string, distanceName: string, isAuto: boolean)
+local function stageFromBurnout()
+	if mode ~= "BURNOUT" then
+		return
+	end
+	local sim = raceSession.Sim
+	sim.LaunchGripBonus = CarPhysics.ComputeBurnoutGripBonus(sim.TireTemp)
+	sim.Gear = 0
+	sim.DistanceFt = 0
+	sim.SpeedFtSec = 0
+	raceSession.StageTimer = 0
+	raceSession.LastTreeStage = 0
+	mode = "STAGING"
+
+	raceHud.SetBurnoutVisible(false)
+	raceHud.SetTreeVisible(true)
+	raceHud.SetTreeState(0, false, false)
+
+	local bonusPct = math.floor((sim.LaunchGripBonus - 1) * 100 + 0.5)
+	if raceSession.IsAuto then
+		raceHud.ShowCallout(
+			string.format("STAGED (+%d%% GRIP) — HOLD [W], AUTO LAUNCH ON GREEN!", bonusPct),
+			Color3.fromRGB(255, 230, 105)
+		)
+	else
+		raceHud.ShowCallout(
+			string.format("STAGED (+%d%% GRIP) — HOLD [W], TAP [E] ON GREEN!", bonusPct),
+			Color3.fromRGB(255, 230, 105)
+		)
+	end
+
+	if playerRig then
+		playerRig:SetEffects(0, false, false, true)
+		playerRig:UpdatePose(0, ROAD_Y, GameConfig.TRACK.LANE_PLAYER_Z, 0, 0)
+	end
+end
+
+local function loadTrackBiome(trackId: string)
+	if TrackBuilder.GetCurrentTrackId() ~= trackId then
+		activeTrack = TrackBuilder.LoadTrack(trackId)
+	else
+		activeTrack = GameConfig.GetTrackById(trackId)
+	end
+end
+
+local function startRace(opponentId: string, trackId: string, distanceName: string, isAuto: boolean)
+	loadTrackBiome(trackId)
 	local opp = GameConfig.GetOpponentById(opponentId)
-	local distFt = GameConfig.TRACK.DISTANCES[distanceName] or 1320
+	local validDist = if GameConfig.TrackSupportsDistance(activeTrack.Id, distanceName)
+		then distanceName
+		else GameConfig.GetTrackDefaultDistance(activeTrack.Id)
+	local distFt = GameConfig.TRACK.DISTANCES[validDist] or 1320
 
 	stats = CarPhysics.ComputeStats(profile)
+	raceSession.Track = activeTrack
 	raceSession.Opponent = opp
-	raceSession.DistanceName = distanceName
+	raceSession.DistanceName = validDist
 	raceSession.TargetDistFt = distFt
 	raceSession.IsAuto = isAuto
+	raceSession.BurnoutTimer = 0
+	raceSession.BurnoutCarX = BURNOUT_X
 	raceSession.StageTimer = 0
 	raceSession.GreenTime = 0
 	raceSession.ElapsedTime = 0
@@ -241,15 +273,11 @@ local function startRace(opponentId: string, distanceName: string, isAuto: boole
 	raceSession.LastTreeStage = 0
 	raceSession.Sim = CarPhysics.CreateSimState(stats)
 
-	-- Compute opponent finish time for selected distance (1/8 mile ~ 0.65x of 1/4 mile ET)
+	-- Compute opponent finish time calibrated for the selected track & distance!
 	local jitter = (math.random() - 0.5) * 0.24
-	if distanceName == "1/8 Mile" then
-		raceSession.OpponentET = (opp.TargetQuarterET * 0.652) + jitter
-	else
-		raceSession.OpponentET = opp.TargetQuarterET + jitter
-	end
+	raceSession.OpponentET = CarPhysics.ComputeOpponentTargetET(opp.TargetQuarterET, validDist, activeTrack) + jitter
 
-	mode = "STAGING"
+	mode = "BURNOUT"
 	keyGas = false
 	uiGas = false
 	keyNos = false
@@ -257,26 +285,23 @@ local function startRace(opponentId: string, distanceName: string, isAuto: boole
 
 	garageUi.SetVisible(false)
 	raceHud.SetVisible(true)
-	raceHud.ConfigureRace(distanceName, isAuto, stats.NosDuration > 0)
-
-	if isAuto then
-		raceHud.ShowCallout("HOLD [W] OR GAS TO REV — AUTO LAUNCH ON GREEN!", Color3.fromRGB(255, 230, 105))
-	else
-		raceHud.ShowCallout("HOLD [W] TO REV — TAP [E] / SHIFT+ ON GREEN!", Color3.fromRGB(255, 230, 105))
-	end
+	raceHud.ConfigureRace(validDist, isAuto, stats.NosDuration > 0, activeTrack.ShortName or activeTrack.Name)
+	raceHud.SetBurnoutVisible(true)
+	raceHud.UpdateBurnout(raceSession.Sim.TireTemp, BURNOUT_MAX_TIME)
+	raceHud.ShowCallout("BURNOUT BOX: HOLD [W] TO WARM TIRES (85-100%) — [E] TO STAGE!", Color3.fromRGB(255, 200, 75))
 
 	if not playerRig then
 		rebuildPlayerCar()
 	end
 	if playerRig then
 		playerRig:SetEffects(0, false, false, true)
-		playerRig:UpdatePose(0, ROAD_Y, GameConfig.TRACK.LANE_PLAYER_Z, 0, 0)
+		playerRig:UpdatePose(BURNOUT_X, ROAD_Y, GameConfig.TRACK.LANE_PLAYER_Z, 0, 0)
 	end
 	spawnAICar(opp)
 
-	-- Snap camera neatly to starting line (Pixel Car Racer 2.5D winter highway framing)
-	camPos = Vector3.new(10, 23.5, 56)
-	camLook = Vector3.new(12, 0.4, 1.2)
+	-- Snap camera to burnout box / start line area
+	camPos = Vector3.new(-6, 22.5, 54)
+	camLook = Vector3.new(-4, 0.5, 1.2)
 end
 
 local function finishRace(falseStart: boolean)
@@ -302,6 +327,7 @@ local function finishRace(falseStart: boolean)
 	task.spawn(function()
 		local ok, res = pcall(function()
 			return SubmitRaceResult:InvokeServer({
+				TrackId = raceSession.Track.Id,
 				OpponentId = raceSession.Opponent.Id,
 				DistanceName = raceSession.DistanceName,
 				PlayerET = playerET,
@@ -318,6 +344,7 @@ local function finishRace(falseStart: boolean)
 			raceHud.ShowResults({
 				Won = res.Won,
 				FalseStart = falseStart,
+				TrackName = raceSession.Track.Name,
 				OpponentName = raceSession.Opponent.Name,
 				DistanceName = raceSession.DistanceName,
 				PlayerET = playerET,
@@ -336,6 +363,7 @@ local function finishRace(falseStart: boolean)
 			raceHud.ShowResults({
 				Won = won,
 				FalseStart = falseStart,
+				TrackName = raceSession.Track.Name,
 				OpponentName = raceSession.Opponent.Name,
 				DistanceName = raceSession.DistanceName,
 				PlayerET = playerET,
@@ -356,6 +384,10 @@ end
 -- SHIFTING ACTIONS
 ---------------------------------------------------------------------
 local function doShiftUp()
+	if mode == "BURNOUT" then
+		stageFromBurnout()
+		return
+	end
 	if mode == "STAGING" then
 		-- Shifting out of Neutral before Green = False Start!
 		if not raceSession.IsAuto then
@@ -380,9 +412,14 @@ local function doShiftUp()
 		raceSession.BackfireTimer = 0.16
 		SoundController.PlayLaunch()
 
-		-- Launch RPM bonus!
+		-- Launch RPM / 2-Step Launch Control bonus!
+		local activeTuning = GameConfig.GetCarSlot(profile).Tuning
+		local twoStepRPM = if stats.HasTwoStep then (tonumber(activeTuning.TwoStepRPM) or 0) else 0
 		local rpmRatio = sim.RPM / stats.Redline
-		if rpmRatio >= 0.55 and rpmRatio <= 0.88 then
+		if twoStepRPM >= 2500 and math.abs(sim.RPM - twoStepRPM) <= 450 then
+			sim.ShiftBoostTimer = 0.55
+			raceHud.ShowCallout(string.format("2-STEP PERFECT LAUNCH! (R/T %.3fs)", raceSession.ReactionTime), Color3.fromRGB(75, 255, 190))
+		elseif rpmRatio >= 0.55 and rpmRatio <= 0.88 then
 			sim.ShiftBoostTimer = 0.42
 			raceHud.ShowCallout(string.format("GREAT LAUNCH! (R/T %.3fs)", raceSession.ReactionTime), Color3.fromRGB(75, 250, 140))
 		else
@@ -444,8 +481,11 @@ raceHud = RaceHUD.Create(playerGui, {
 	OnNosChanged = function(pressed)
 		uiNos = pressed
 	end,
+	OnStageFromBurnout = function()
+		stageFromBurnout()
+	end,
 	OnRaceAgain = function()
-		startRace(raceSession.Opponent.Id, raceSession.DistanceName, raceSession.IsAuto)
+		startRace(raceSession.Opponent.Id, raceSession.Track.Id, raceSession.DistanceName, raceSession.IsAuto)
 	end,
 	OnReturnGarage = function()
 		enterGarage()
@@ -453,8 +493,12 @@ raceHud = RaceHUD.Create(playerGui, {
 })
 
 garageUi = GarageUI.Create(playerGui, {
-	OnStartRace = function(oppId, distName, isAuto)
-		startRace(oppId, distName, isAuto)
+	OnStartRace = function(oppId, trackId, distName, isAuto)
+		startRace(oppId, trackId, distName, isAuto)
+	end,
+	OnSelectTrack = function(trackId)
+		loadTrackBiome(trackId)
+		garageUi.ShowToast("Track loaded: " .. activeTrack.Name, false)
 	end,
 	OnBuyOrEquipUpgrade = function(category, upgradeId)
 		task.spawn(function()
@@ -495,6 +539,24 @@ garageUi = GarageUI.Create(playerGui, {
 					garageUi.ShowToast(res.Message or "Car selected!", false)
 				else
 					garageUi.ShowToast(res.Message or "Not enough cash!", true)
+				end
+			end
+		end)
+	end,
+	OnSellCar = function(carId)
+		task.spawn(function()
+			local ok, res = pcall(function()
+				return SellCar:InvokeServer(carId)
+			end)
+			if ok and res then
+				if res.Success and res.Profile then
+					profile = res.Profile
+					rebuildPlayerCar()
+					garageUi.UpdateProfile(profile)
+					SoundController.PlayCashRegister()
+					garageUi.ShowToast(res.Message or "Car sold!", false)
+				else
+					garageUi.ShowToast(res.Message or "Cannot sell car.", true)
 				end
 			end
 		end)
@@ -579,7 +641,7 @@ RunService.RenderStepped:Connect(function(dt)
 	)
 
 	if mode == "GARAGE" then
-		snowParticles.Enabled = false
+		TrackBuilder.UpdateWeather(GARAGE_X, false)
 		camera.FieldOfView = 34
 		-- Subtle idle engine hum vibration in Garage Bay
 		if playerRig then
@@ -598,7 +660,7 @@ RunService.RenderStepped:Connect(function(dt)
 	end
 
 	if mode == "DYNO" then
-		snowParticles.Enabled = false
+		TrackBuilder.UpdateWeather(GARAGE_X, false)
 		camera.FieldOfView = 34
 		dynoTimer += clampedDt
 		local pullDur = 3.2
@@ -669,12 +731,44 @@ RunService.RenderStepped:Connect(function(dt)
 		raceSession.BackfireTimer = math.max(0, raceSession.BackfireTimer - clampedDt)
 	end
 
-	if mode == "STAGING" then
+	if mode == "BURNOUT" then
+		raceSession.BurnoutTimer += clampedDt
+		sim.Gear = 0
+		local activeTuning = GameConfig.GetCarSlot(profile).Tuning
+		CarPhysics.Step(sim, stats, activeTuning, throttle, false, clampedDt, raceSession.Track)
+		sim.DistanceFt = 0
+		sim.SpeedFtSec = 0
+
+		local burnoutSpin = 0
+		if throttle > 0.2 then
+			sim.TireTemp = math.min(100, sim.TireTemp + (34 * throttle) * clampedDt)
+			burnoutSpin = 0.92
+			raceSession.PlayerWheelAngle += 58 * clampedDt
+			camShake = math.max(camShake, 0.14)
+		else
+			sim.TireTemp = math.max(22, sim.TireTemp - 6 * clampedDt)
+		end
+
+		if playerRig then
+			local squat = if throttle > 0.2 then 1.4 + math.sin(os.clock() * 44) * 0.35 else 0
+			playerRig:UpdatePose(BURNOUT_X, ROAD_Y, GameConfig.TRACK.LANE_PLAYER_Z, squat, raceSession.PlayerWheelAngle)
+			playerRig:SetEffects(burnoutSpin, sim.RevLimiterHit, false, true)
+		end
+
+		local timeLeft = BURNOUT_MAX_TIME - raceSession.BurnoutTimer
+		raceHud.UpdateBurnout(sim.TireTemp, timeLeft)
+		SoundController.UpdatePlayerEngine(sim.RPM, stats.IdleRPM, stats.Redline, throttle, "BURNOUT", sim.RevLimiterHit, burnoutSpin, false, clampedDt)
+		SoundController.UpdateAIEngine(true, 12, 17, clampedDt)
+
+		if timeLeft <= 0 then
+			stageFromBurnout()
+		end
+	elseif mode == "STAGING" then
 		raceSession.StageTimer += clampedDt
 		-- Keep car in Neutral while staging so player can rev & spool turbo!
 		sim.Gear = 0
 		local activeTuning = GameConfig.GetCarSlot(profile).Tuning
-		CarPhysics.Step(sim, stats, activeTuning, throttle, false, clampedDt)
+		CarPhysics.Step(sim, stats, activeTuning, throttle, false, clampedDt, raceSession.Track)
 		sim.DistanceFt = 0
 		sim.SpeedFtSec = 0
 
@@ -743,9 +837,9 @@ RunService.RenderStepped:Connect(function(dt)
 			end
 		end
 
-		-- Physics step
+		-- Physics step (with active track surface & aero modifiers!)
 		local activeTuning = GameConfig.GetCarSlot(profile).Tuning
-		CarPhysics.Step(sim, stats, activeTuning, throttle, nosHeld, clampedDt)
+		CarPhysics.Step(sim, stats, activeTuning, throttle, nosHeld, clampedDt, raceSession.Track)
 
 		-- Record splits
 		if raceSession.SixtyFtTime == 0 and sim.DistanceFt >= 60 then
@@ -756,11 +850,8 @@ RunService.RenderStepped:Connect(function(dt)
 			raceSession.TrapMPH = speedMPH
 		end
 
-		-- Update AI opponent position cleanly along its target ET curve
-		local aiTargetQuarter = if raceSession.DistanceName == "1/8 Mile"
-			then raceSession.OpponentET / 0.652
-			else raceSession.OpponentET
-		local aiDist, aiSpeed = CarPhysics.ComputeAIDistance(raceSession.ElapsedTime, aiTargetQuarter)
+		-- Update AI opponent position cleanly along its target ET curve for the active distance
+		local aiDist, aiSpeed = CarPhysics.ComputeAIDistance(raceSession.ElapsedTime, raceSession.OpponentET, raceSession.TargetDistFt)
 		raceSession.AIDistFt = aiDist
 		raceSession.AISpeedFtSec = aiSpeed
 
@@ -839,25 +930,26 @@ RunService.RenderStepped:Connect(function(dt)
 		NosDuration = stats.NosDuration,
 	})
 
-	-- Smooth 2.5D Winter Highway Side-Scrolling Camera with speed lookahead!
+	-- Smooth 2.5D Side-Scrolling Camera with speed lookahead!
 	camera.FieldOfView = 28
 	local speedLookAhead = math.clamp(sim.SpeedFtSec * 0.085, 0, 18)
-	local camX = sim.DistanceFt + 7 + speedLookAhead
+	local baseX = if mode == "BURNOUT" then BURNOUT_X else sim.DistanceFt
+	local camX = baseX + 7 + speedLookAhead
 	local targetCamPos = Vector3.new(camX, 23.5, 56 + speedLookAhead * 0.25)
 	local targetCamLook = Vector3.new(camX + 2, 0.4, 1.2)
 	camPos = camPos:Lerp(targetCamPos, math.min(1, clampedDt * 12))
 	camLook = camLook:Lerp(targetCamLook, math.min(1, clampedDt * 12))
 	camera.CFrame = CFrame.lookAt(camPos + shakeVec, camLook)
 
-	-- Keep gentle pixel snow drifting over the active highway section
-	snowEmitterPart.CFrame = CFrame.new(camX + 8, 22, 0)
-	snowParticles.Enabled = true
+	-- Keep active track weather particles drifting over the active strip section
+	TrackBuilder.UpdateWeather(camX, true)
 end)
 
 ---------------------------------------------------------------------
--- BOOTSTRAP: FETCH PROFILE FROM SERVER & ENTER GARAGE
+-- BOOTSTRAP: LOAD DEFAULT TRACK, FETCH PROFILE & ENTER GARAGE
 ---------------------------------------------------------------------
 task.spawn(function()
+	loadTrackBiome("alpine_highway")
 	local ok, data = pcall(function()
 		return GetPlayerData:InvokeServer()
 	end)
