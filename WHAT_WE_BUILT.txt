@@ -1,0 +1,283 @@
+================================================================================
+PIXEL DRAG RACER - FULL PROJECT EXPLANATION
+================================================================================
+
+Folder Location:
+  C:\Users\matth\PixelDragRacer\
+
+Main Game File (Ready to Open in Roblox Studio):
+  C:\Users\matth\PixelDragRacer\PixelDragRacer.rbxlx
+
+This document explains everything that was created in this folder, how all the
+Roblox scripts work together, and how you can play, edit, and rebuild the game.
+
+
+--------------------------------------------------------------------------------
+1. WHAT WAS BUILT (OVERVIEW)
+--------------------------------------------------------------------------------
+Pixel Drag Racer is a 2.5D side-view drag racing and car-tuning Roblox game
+inspired by Pixel Car Racer.
+
+Key gameplay features implemented:
+  - Locked 2.5D side-view camera looking across a 3D twilight drag strip
+  - 1/8 Mile (660 ft) and 1/4 Mile (1320 ft) drag races against 4 AI opponents
+  - Working Christmas tree staging lights (3 ambers -> Green + Red false start)
+  - Manual (PCR-style launch & shifting) AND Easy Auto transmission toggle
+  - Realistic engine simulation: RPM power curve, turbo spool (PSI), wheelspin,
+    gearbox ratios, Final Drive, Nitrous Oxide (NOS), and Perfect Shift bonuses
+  - Procedural 3D blocky/voxel cars with spinning spoke wheels, launch squat,
+    glowing headlights/taillights, tire smoke, exhaust flames, and blue NOS fire
+  - Visual upgrades that physically appear on your 3D car (front intercooler,
+    chrome hood blower, wider drag slicks, spoilers, wheelie bar & parachute)
+  - Full Garage UI: Race Setup, Parts Shop, Paint & Stance, Car Dealership,
+    Gear Ratio Tuner, and a live Garage Dyno Pull on rollers
+  - Server-side economy, leaderboard (Cash, Wins, Best 1/4), and DataStore saves
+
+
+--------------------------------------------------------------------------------
+2. FOLDER & FILE STRUCTURE
+--------------------------------------------------------------------------------
+C:\Users\matth\PixelDragRacer\
+|
++-- PixelDragRacer.rbxlx
+|     The ready-to-open Roblox Studio place file containing the Workspace drag
+|     strip, Lighting, Remotes, and all 7 Luau scripts packaged into valid XML.
+|
++-- build_rbxlx.ps1
+|     Windows PowerShell script that reads all .luau files in src/, builds the
+|     static Workspace/Lighting/Remotes XML, writes PixelDragRacer.rbxlx, and
+|     validates that the XML is well-formed.
+|
++-- build_rbxlx.py
+|     Optional Python version of the same .rbxlx builder script.
+|
++-- README.md
+|     Quick-start guide with controls and feature summary.
+|
++-- WHAT_WE_BUILT.txt
+|     This file — complete breakdown of everything created in the folder.
+|
++-- src\
+    +-- ReplicatedStorage\
+    |   +-- Modules\
+    |       +-- GameConfig.luau
+    |       +-- CarPhysics.luau
+    |       +-- CarBuilder.luau
+    +-- ServerScriptService\
+    |   +-- GameServer.luau
+    +-- StarterPlayer\
+        +-- StarterPlayerScripts\
+            +-- PixelCarClient.luau
+            +-- RaceHUD.luau
+            +-- GarageUI.luau
+
+
+--------------------------------------------------------------------------------
+3. ROBLOX STUDIO EXPLORER HIERARCHY (INSIDE PixelDragRacer.rbxlx)
+--------------------------------------------------------------------------------
+When you open PixelDragRacer.rbxlx in Roblox Studio, you will see:
+
+  Workspace
+    +-- Camera              (Initial Edit-mode camera framing the drag strip)
+    +-- DragStripBase       (Static base asphalt track, lane lines, barriers,
+                             start line pad, and physical Christmas tree post)
+
+  Lighting
+    +-- Atmosphere          (Twilight purple/blue horizon haze)
+    +-- NeonBloom           (Subtle glow on headlights, lamps, and track lines)
+
+  ReplicatedStorage
+    +-- Modules
+    |     +-- GameConfig    (ModuleScript)
+    |     +-- CarPhysics    (ModuleScript)
+    |     +-- CarBuilder    (ModuleScript)
+    +-- Remotes
+          +-- GetPlayerData      (RemoteFunction)
+          +-- BuyUpgrade         (RemoteFunction)
+          +-- EquipUpgrade       (RemoteFunction)
+          +-- BuyCar             (RemoteFunction)
+          +-- SelectCar          (RemoteFunction)
+          +-- UpdateCosmetics    (RemoteFunction)
+          +-- UpdateTuning       (RemoteFunction)
+          +-- SubmitRaceResult   (RemoteFunction)
+
+  ServerScriptService
+    +-- GameServer          (Script)
+
+  StarterGui                (Empty — UI is generated cleanly via Luau scripts)
+
+  StarterPlayer
+    +-- StarterPlayerScripts
+          +-- PixelCarClient (LocalScript)
+          +-- RaceHUD        (ModuleScript)
+          +-- GarageUI       (ModuleScript)
+
+
+--------------------------------------------------------------------------------
+4. DETAILED BREAKDOWN OF EVERY SCRIPT
+--------------------------------------------------------------------------------
+
+[1] src\ReplicatedStorage\Modules\GameConfig.luau
+    Central data configuration shared by both the server and client:
+    - Track constants: Start X (0), Player Lane Z (+7), AI Lane Z (-7),
+      1/8 Mile (660 studs) and 1/4 Mile (1320 studs).
+    - Default gear ratios: G1 through G6 plus FinalDrive (stored with pure
+      string keys so Roblox DataStore and RemoteFunctions serialize cleanly).
+    - 4 playable cars:
+        1. Civic Hatch '92  (Class D, Free starter, 175 HP, 2350 lbs)
+        2. Skyline GT-95    (Class B, $12,000, 340 HP, 3150 lbs)
+        3. Charger R/T '70  (Class A, $28,000, 520 HP, 3550 lbs)
+        4. Apex V10 GT      (Class S, $65,000, 780 HP, 2850 lbs)
+    - 6 performance upgrade categories (Engine, Turbo, Tires, ECU, Weight, NOS)
+      with prices, HP/grip/weight/redline/PSI/NOS stats, and visual tags.
+    - Paint colors (10 presets), rim colors (6 presets), and 4 spoiler styles.
+    - 4 AI opponents (Street Rookie, Midnight Tuner, Drag Strip King,
+      Pixel Apex Boss) with target 1/4-mile times and cash payouts.
+    - Default player profile generator ($3,500 starting cash, Civic Hatch '92).
+    - Optional SOUND_IDS table where you can paste Roblox Creator Store audio
+      IDs later without causing missing-asset errors.
+
+[2] src\ReplicatedStorage\Modules\CarPhysics.luau
+    Shared drag racing physics & stat engine:
+    - ComputeStats(profile): Combines base car + all equipped parts to calculate
+      Total HP, Peak Torque, Weight, Tire Grip, Redline, Max Boost PSI, Shift
+      Bonus, NOS HP/Duration, Power-to-Weight ratio, and Class Letter (D to X).
+    - GetPowerCurve(rpmFraction): Realistic engine torque/HP curve across RPM.
+    - Step(state, stats, tuning, throttle, nosPressed, dt): Runs every frame
+      during racing. Simulates Neutral revving, turbo spooling, rev limiter
+      bouncing, tractive force from gear ratios * FinalDrive, tire grip vs
+      wheelspin, aerodynamic drag, NOS power shot, and Perfect Shift boost.
+    - EvaluateShift(rpm, redline): Grades shifts as PERFECT (87%-96.5% RPM),
+      GOOD, EARLY, or OVERREV.
+    - ComputeAIDistance(elapsedTime, targetQuarterET): Smooth kinematic drag
+      strip acceleration curve for the AI opponent.
+    - EstimateMinValidET(stats, distanceFt): Used both to show estimated 1/4-
+      mile time on the Dyno Sheet and by the server to sanity-check race times.
+
+[3] src\ReplicatedStorage\Modules\CarBuilder.luau
+    Procedural 3D car generator:
+    - Builds 4 distinct voxel/blocky car silhouettes (Hatch, Coupe, Muscle,
+      Supercar) facing +X (left-to-right on the 2.5D side camera).
+    - Adds chassis, rocker skirts, bumpers, cabin, tinted windows, hood bulge,
+      door handles, glowing Neon headlights, brake/taillights, and exhaust pipe.
+    - Dynamically attaches visual upgrades:
+        * Intercooler (when Street/Twin Turbo is equipped)
+        * Chrome Roots Blower Scoop sticking out of the hood (Supercharger/Big Turbo)
+        * Wider rear drag tires (Slick / ProSlick)
+        * Rear spoiler (Ducktail, GT Carbon Wing, or Pro Drag Wing with
+          wheelie bar and parachute pack)
+    - Builds 4 rotating wheels with contrasting cross-spokes so wheel spin is
+      clearly visible from the side camera.
+    - Attaches ParticleEmitters for rear tire smoke (anchored to the non-spinning
+      chassis right at the tire contact patch), orange exhaust backfire flames,
+      and electric-blue NOS flames.
+    - Exposes UpdatePose(x, y, z, pitchDeg, wheelSpinRad) to animate car movement,
+      rear-axle launch squat, and wheel spinning smoothly at 60 FPS.
+
+[4] src\ServerScriptService\GameServer.luau
+    Server authority, world scenery, economy, and saving:
+    - Builds additional track scenery on server start: distance sign boards
+      (START, 60 FT, 330 FT, 1/8 MILE, 1000 FT, 1/4 MILE), floodlights, red/white
+      curbs, grandstands, neon finish gantries, distant parallax city skyline,
+      and the Pixel Tuning Garage bay (at X = -120) with red dyno rollers and
+      tool chests.
+    - Parks player avatars on an invisible holding platform high above the map
+      (Y = 200) so Roblox characters never walk onto the drag strip camera view.
+    - Manages DataStoreService ("PixelDragRacer_Profile_v1") wrapped safely in
+      pcall so it never crashes in Roblox Studio even when Studio API access
+      is turned off.
+    - Creates Roblox leaderstats (Cash, Wins, Best 1/4).
+    - Validates all RemoteFunction requests: buying/equipping upgrades, buying/
+      selecting cars, saving paint/rims/spoilers/ride height, saving gear tunes,
+      and submitting race results (including cooldown, anti-cheat ET check,
+      win/loss cash payouts, Perfect Shift bonuses, and personal best records).
+
+[5] src\StarterPlayer\StarterPlayerScripts\PixelCarClient.luau
+    Main client loop and game controller:
+    - Fetches the player's profile from the server and spawns the player's 3D
+      car inside the Garage bay.
+    - Locks the camera into a 2.5D side-scrolling perspective (FOV 34) with
+      smooth lerping, speed-based forward lookahead, and camera shake on launches,
+      perfect shifts, and NOS bursts.
+    - Manages all 5 client modes:
+        * GARAGE: Car idles smoothly on the dyno rollers while you customize.
+        * DYNO: 3.2-second live dyno pull spinning the wheels, squatting the
+          rear suspension, popping flames, and displaying your Dyno Sheet.
+        * STAGING: Lines up player & AI at X = 0, runs the 3-amber Christmas
+          tree countdown, lets you rev in Neutral, and catches False Starts.
+        * RACING: Runs 60 FPS CarPhysics.Step, tracks R/T, 60-ft split, Trap MPH,
+          Perfect Shifts, auto/manual shifting, NOS, and AI opponent movement.
+        * FINISHED: Smoothly brakes both cars past the finish line and submits
+          the race result to the server to show the Drag Time Slip.
+    - Handles both keyboard inputs (W/Up, E/Right/Shift, Q/Left, F/Space) and
+      touch/mouse UI pedal callbacks.
+
+[6] src\StarterPlayer\StarterPlayerScripts\RaceHUD.luau
+    Creates and updates the racing ScreenGui ("PixelRaceHUD"):
+    - Top bar: Live elapsed timer (0.000s), distance label, transmission badge,
+      and live green (You) vs red (AI) progress bar to the finish line.
+    - Center-top Christmas tree with 3 Amber, 1 Green, and 1 Red light bulbs.
+    - Center callout banner ("PERFECT SHIFT! +$120", "FALSE START!", etc.).
+    - Bottom dashboard cluster: 24-segment LED RPM bar (green -> yellow -> red),
+      flashing SHIFT NOW! light, digital Gear display, MPH speedometer, RPM
+      counter, Boost PSI bar, and NOS tank bar.
+    - On-screen touch/click controls: GAS pedal, SHIFT +, SHIFT -, and NOS.
+    - Finish Time Slip modal showing Win/Loss/False Start, ET comparison, R/T,
+      60-ft split, Trap Speed, Perfect Shifts, Cash Earned, New Record badge,
+      and Race Again / Garage buttons.
+
+[7] src\StarterPlayer\StarterPlayerScripts\GarageUI.luau
+    Creates and updates the garage ScreenGui ("PixelGarageUI"):
+    - Top header: Game title, Win/Loss & Best 1/4-mile stats, Car Class/HP/Weight
+      card, and Cash counter.
+    - Bottom dock with 6 buttons:
+        * RACE!        -> Pick 1/8 or 1/4 mile, Manual or Auto, and opponent
+        * PARTS SHOP   -> Browse & buy/equip upgrades across all 6 categories
+        * PAINT & BODY -> Live-preview body paint, rim colors, spoilers, stance
+        * DEALERSHIP   -> Buy & switch between all 4 cars
+        * GEAR TUNER   -> Adjust 1st-6th gears & Final Drive or Reset to Stock
+        * DYNO RUN     -> Launches the live in-garage dyno pull
+    - Right-side slide-over panel keeps the left/center screen open so you can
+      watch your 3D car update in real time as you customize it.
+
+
+--------------------------------------------------------------------------------
+5. CONTROLS & HOW TO PLAY
+--------------------------------------------------------------------------------
+  1. Double-click PixelDragRacer.rbxlx to open it in Roblox Studio.
+  2. Click Play (or press F5).
+  3. Use the bottom Garage buttons to upgrade/paint your car or click RACE!.
+
+  Racing Controls:
+    - Gas / Rev Engine:   Hold [W] or [Up Arrow]  (or hold on-screen GAS)
+    - Launch / Shift Up:  Tap [E], [Right Arrow], or [Left Shift] (or SHIFT +)
+    - Shift Down:         Tap [Q] or [Left Arrow] (or SHIFT -)
+    - Nitrous (NOS):      Hold [F] or [Space]     (or hold on-screen NOS)
+
+  Manual Launch Tip:
+    During the 3 amber lights, hold [W] to rev the engine and spool your turbo.
+    The instant the GREEN light turns on, tap [E] to drop into 1st gear and
+    launch! Shifting early before GREEN triggers a Red Light False Start.
+
+  DataStore Saving in Studio:
+    To make cash and upgrades save between Studio playtests, publish the place
+    to Roblox and turn on:
+    Game Settings -> Security -> Enable Studio Access to API Services.
+
+
+--------------------------------------------------------------------------------
+6. HOW TO EDIT & REBUILD THE .RBXLX FILE
+--------------------------------------------------------------------------------
+You can edit scripts directly inside Roblox Studio and save PixelDragRacer.rbxlx,
+OR edit the .luau files inside C:\Users\matth\PixelDragRacer\src\ in any text
+editor and rebuild PixelDragRacer.rbxlx automatically by running:
+
+  powershell -ExecutionPolicy Bypass -File C:\Users\matth\PixelDragRacer\build_rbxlx.ps1
+
+What you can easily customize in GameConfig.luau:
+  - Add new cars to GameConfig.CARS
+  - Add new upgrade tiers to GameConfig.UPGRADES
+  - Add new AI bosses/opponents to GameConfig.OPPONENTS
+  - Add paint or rim colors to GameConfig.PAINTS / GameConfig.RIM_COLORS
+  - Add sound asset IDs to GameConfig.SOUND_IDS
+================================================================================
