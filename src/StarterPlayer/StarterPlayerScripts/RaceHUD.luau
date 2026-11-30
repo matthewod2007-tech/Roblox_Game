@@ -118,12 +118,30 @@ function RaceHUD.Create(playerGui: PlayerGui, callbacks: RaceHUDCallbacks)
 	end)
 
 	-----------------------------------------------------------------
+	-- STORY / SPECIALTY CHALLENGE OBJECTIVE BANNER
+	-----------------------------------------------------------------
+	local objectiveLbl = Instance.new("TextLabel")
+	objectiveLbl.Name = "ObjectivePill"
+	objectiveLbl.Size = UDim2.new(0, 460, 0, 26)
+	objectiveLbl.Position = UDim2.new(0.5, -230, 0, 92)
+	objectiveLbl.BackgroundColor3 = Color3.fromRGB(22, 30, 48)
+	objectiveLbl.BackgroundTransparency = 0.08
+	objectiveLbl.Font = Enum.Font.GothamBlack
+	objectiveLbl.Text = ""
+	objectiveLbl.TextColor3 = Color3.fromRGB(255, 225, 90)
+	objectiveLbl.TextSize = 13
+	objectiveLbl.Visible = false
+	objectiveLbl.Parent = gui
+	corner(objectiveLbl, 7)
+	stroke(objectiveLbl, Color3.fromRGB(255, 195, 65), 1.5)
+
+	-----------------------------------------------------------------
 	-- PRE-STAGE BURNOUT BOX GAUGE (SHOWN BEFORE STAGING)
 	-----------------------------------------------------------------
 	local burnoutFrame = Instance.new("Frame")
 	burnoutFrame.Name = "BurnoutBox"
 	burnoutFrame.Size = UDim2.new(0, 390, 0, 128)
-	burnoutFrame.Position = UDim2.new(0.5, -195, 0, 96)
+	burnoutFrame.Position = UDim2.new(0.5, -195, 0, 124)
 	burnoutFrame.BackgroundColor3 = Color3.fromRGB(16, 20, 30)
 	burnoutFrame.BackgroundTransparency = 0.08
 	burnoutFrame.Visible = false
@@ -197,7 +215,7 @@ function RaceHUD.Create(playerGui: PlayerGui, callbacks: RaceHUDCallbacks)
 	local treeFrame = Instance.new("Frame")
 	treeFrame.Name = "ChristmasTree"
 	treeFrame.Size = UDim2.new(0, 92, 0, 220)
-	treeFrame.Position = UDim2.new(0.5, -46, 0, 98)
+	treeFrame.Position = UDim2.new(0.5, -46, 0, 124)
 	treeFrame.BackgroundColor3 = Color3.fromRGB(20, 22, 28)
 	treeFrame.Parent = gui
 	corner(treeFrame, 12)
@@ -539,6 +557,16 @@ function RaceHUD.Create(playerGui: PlayerGui, callbacks: RaceHUDCallbacks)
 		end
 	end
 
+	function hud.SetObjective(text: string?, color: Color3?)
+		if text and text ~= "" then
+			objectiveLbl.Text = text
+			objectiveLbl.TextColor3 = color or Color3.fromRGB(255, 225, 90)
+			objectiveLbl.Visible = true
+		else
+			objectiveLbl.Visible = false
+		end
+	end
+
 	function hud.ConfigureRace(distName: string, isAuto: boolean, hasNos: boolean, trackShortName: string?)
 		distLbl.Text = if trackShortName
 			then string.format("%s • %s", string.upper(trackShortName), string.upper(distName))
@@ -547,6 +575,7 @@ function RaceHUD.Create(playerGui: PlayerGui, callbacks: RaceHUDCallbacks)
 		nosBtn.Visible = hasNos
 		resultsBackdrop.Visible = false
 		burnoutFrame.Visible = false
+		objectiveLbl.Visible = false
 		treeFrame.Visible = true
 		hud.SetTreeState(0, false, false)
 	end
@@ -683,6 +712,7 @@ function RaceHUD.Create(playerGui: PlayerGui, callbacks: RaceHUDCallbacks)
 		NewRecord: boolean,
 		TournamentBanner: string?,
 		CrateLabel: string?,
+		StoryBonusLines: { string }?,
 		PrimaryButtonText: string?,
 	})
 		resultsBackdrop.Visible = true
@@ -702,8 +732,8 @@ function RaceHUD.Create(playerGui: PlayerGui, callbacks: RaceHUDCallbacks)
 		if res.TournamentBanner and res.TournamentBanner ~= "" then
 			recordBadge.Visible = true
 			recordBadge.Text = res.TournamentBanner
-			recordBadge.Size = UDim2.new(0, 380, 0, 24)
-			recordBadge.Position = UDim2.new(0.5, -190, 0, 66)
+			recordBadge.Size = UDim2.new(0, 396, 0, 24)
+			recordBadge.Position = UDim2.new(0.5, -198, 0, 66)
 		elseif res.NewRecord == true then
 			recordBadge.Visible = true
 			recordBadge.Text = "NEW PERSONAL BEST!"
@@ -718,15 +748,18 @@ function RaceHUD.Create(playerGui: PlayerGui, callbacks: RaceHUDCallbacks)
 			string.format("DISTANCE:       %s", res.DistanceName),
 			string.format("OPPONENT:       %s", res.OpponentName),
 			"--------------------------------------",
-			string.format("YOUR ET:        %.3fs", res.PlayerET),
-			string.format("OPPONENT ET:    %.3fs", res.OpponentET),
-			string.format("REACTION (R/T): %.3fs", res.ReactionTime),
-			string.format("60 FT SPLIT:    %.3fs", res.SixtyFt),
+			string.format("YOUR ET:        %.3fs  |  R/T: %.3fs", res.PlayerET, res.ReactionTime),
+			string.format("OPPONENT ET:    %.3fs  |  60FT: %.3fs", res.OpponentET, res.SixtyFt),
 			string.format("TRAP SPEED:     %.1f MPH", res.TrapMPH),
 			string.format("PERFECT SHIFTS: %d (+$%d)", res.PerfectShifts, res.ShiftBonus),
 		}
 		if res.CrateLabel and res.CrateLabel ~= "" then
 			table.insert(lines, "CRATE BONUS:    " .. res.CrateLabel)
+		end
+		if res.StoryBonusLines then
+			for _, sl in ipairs(res.StoryBonusLines) do
+				table.insert(lines, sl)
+			end
 		end
 		table.insert(lines, "--------------------------------------")
 		table.insert(lines, string.format("CASH EARNED:    +$%d", res.Reward))

@@ -94,6 +94,22 @@ function GameConfig.FindTournamentById(tourneyId: string): any?
 	return OpponentsData.FindTournamentById(tourneyId)
 end
 
+function GameConfig.GetStorySpeaker(speakerKey: string): any
+	return StoryData.GetSpeaker(speakerKey)
+end
+
+function GameConfig.FindStoryChapterById(chapterId: string): any?
+	return StoryData.FindChapterById(chapterId)
+end
+
+function GameConfig.FindStoryEventById(eventId: string): (any?, any?)
+	return StoryData.FindEventById(eventId)
+end
+
+function GameConfig.GetStoryTotalEvents(): number
+	return StoryData.GetTotalEventCount()
+end
+
 function GameConfig.FindTrackById(trackId: string): any?
 	return TracksData.FindById(trackId)
 end

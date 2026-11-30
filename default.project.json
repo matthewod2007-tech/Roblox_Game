@@ -20,7 +20,9 @@
         "SubmitRaceResult": { "$className": "RemoteFunction" },
         "StartTournament": { "$className": "RemoteFunction" },
         "GetTournamentState": { "$className": "RemoteFunction" },
-        "AbandonTournament": { "$className": "RemoteFunction" }
+        "AbandonTournament": { "$className": "RemoteFunction" },
+        "StartStoryEvent": { "$className": "RemoteFunction" },
+        "GetStorySeriesState": { "$className": "RemoteFunction" }
       }
     },
     "ServerScriptService": {

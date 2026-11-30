@@ -12,6 +12,7 @@ local GarageUI = {}
 export type GarageCallbacks = {
 	OnStartRace: (opponentId: string, trackId: string, distanceName: string, isAuto: boolean) -> (),
 	OnStartQuickRace: ((trackId: string, distanceName: string, isAuto: boolean) -> ())?,
+	OnStartStoryEvent: ((eventId: string, isAuto: boolean) -> ())?,
 	OnStartTournament: ((tournamentId: string) -> ())?,
 	OnRaceTournamentHeat: ((isAuto: boolean) -> ())?,
 	OnAbandonTournament: (() -> ())?,
@@ -64,6 +65,8 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 	local isAutoTrans = false
 	local selectedRaceSubTab: "LEAGUES" | "QUICK" | "TOURNAMENTS" = "LEAGUES"
 	local selectedLeagueId = "street_amateur"
+	local selectedStoryChapterIdx = 1
+	local activeStorySeries: any = nil
 	local activeTournament: any = nil
 	local selectedClassFilter = "ALL"
 	local carouselIndex = 1
@@ -529,6 +532,260 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 	-- PANEL CONTENT BUILDERS
 	-----------------------------------------------------------------
 	local renderActivePanel: () -> ()
+
+	local function buildStoryPanel()
+		panelTitle.Text = "STORY: STREET TO APEX"
+
+		local story = currentProfile.Story or {}
+		local unlockedChapter = tonumber(story.CurrentChapter) or 1
+		local completedMap = story.CompletedEvents or {}
+		local rep = tonumber(story.Reputation) or 0
+
+		local clearedCount = 0
+		for _, ch in ipairs(GameConfig.STORY_CHAPTERS) do
+			for _, ev in ipairs(ch.Events or {}) do
+				if completedMap[ev.Id] then
+					clearedCount += 1
+				end
+			end
+		end
+		local totalEvents = GameConfig.GetStoryTotalEvents()
+
+		-- Campaign Progress Summary Card
+		local progCard = Instance.new("Frame")
+		progCard.Size = UDim2.new(1, -4, 0, 56)
+		progCard.BackgroundColor3 = Color3.fromRGB(22, 30, 48)
+		progCard.Parent = panelBody
+		corner(progCard, 9)
+		stroke(progCard, Color3.fromRGB(245, 190, 55), 1.5)
+
+		local pTitle = Instance.new("TextLabel")
+		pTitle.Size = UDim2.new(1, -20, 0, 24)
+		pTitle.Position = UDim2.new(0, 10, 0, 6)
+		pTitle.BackgroundTransparency = 1
+		pTitle.Font = Enum.Font.GothamBlack
+		pTitle.TextXAlignment = Enum.TextXAlignment.Left
+		pTitle.Text = string.format("CAMPAIGN: CH %d / 5  •  %d / %d EVENTS", math.min(5, unlockedChapter), clearedCount, totalEvents)
+		pTitle.TextColor3 = Color3.fromRGB(255, 225, 90)
+		pTitle.TextSize = 13
+		pTitle.Parent = progCard
+
+		local pRep = Instance.new("TextLabel")
+		pRep.Size = UDim2.new(1, -20, 0, 20)
+		pRep.Position = UDim2.new(0, 10, 0, 30)
+		pRep.BackgroundTransparency = 1
+		pRep.Font = Enum.Font.Code
+		pRep.TextXAlignment = Enum.TextXAlignment.Left
+		pRep.Text = string.format("STREET REPUTATION: %d REP  |  TRANS: %s", rep, if isAutoTrans then "AUTO" else "MANUAL")
+		pRep.TextColor3 = Color3.fromRGB(150, 220, 255)
+		pRep.TextSize = 11
+		pRep.Parent = progCard
+
+		local transToggle = Instance.new("TextButton")
+		transToggle.Size = UDim2.new(0, 88, 0, 22)
+		transToggle.Position = UDim2.new(1, -96, 1, -26)
+		transToggle.BackgroundColor3 = Color3.fromRGB(48, 56, 78)
+		transToggle.Font = Enum.Font.GothamBold
+		transToggle.Text = if isAutoTrans then "AUTO" else "MANUAL"
+		transToggle.TextColor3 = Color3.fromRGB(255, 225, 105)
+		transToggle.TextSize = 10
+		transToggle.Parent = progCard
+		corner(transToggle, 5)
+		transToggle.MouseButton1Click:Connect(function()
+			isAutoTrans = not isAutoTrans
+			renderActivePanel()
+		end)
+
+		-- 5 Chapter Map Selector Pills
+		local chRow = Instance.new("Frame")
+		chRow.Size = UDim2.new(1, -4, 0, 36)
+		chRow.BackgroundTransparency = 1
+		chRow.Parent = panelBody
+
+		for idx, ch in ipairs(GameConfig.STORY_CHAPTERS) do
+			local isUnlocked = ch.Index <= unlockedChapter
+			local isSel = (selectedStoryChapterIdx == idx)
+			local cb = Instance.new("TextButton")
+			cb.Size = UDim2.new(0.188, 0, 1, 0)
+			cb.Position = UDim2.new((idx - 1) * 0.203, 0, 0, 0)
+			cb.BackgroundColor3 = if not isUnlocked
+				then Color3.fromRGB(32, 34, 44)
+				elseif isSel then Color3.fromRGB(ch.BadgeColor[1], ch.BadgeColor[2], ch.BadgeColor[3])
+				else Color3.fromRGB(36, 44, 64)
+			cb.Font = Enum.Font.GothamBlack
+			cb.Text = if isUnlocked then ("CH " .. ch.Index) else ("LOCK " .. ch.Index)
+			cb.TextColor3 = if not isUnlocked
+				then Color3.fromRGB(125, 130, 145)
+				elseif isSel then Color3.fromRGB(16, 18, 26)
+				else Color3.fromRGB(215, 226, 248)
+			cb.TextSize = 11
+			cb.Parent = chRow
+			corner(cb, 7)
+			cb.MouseButton1Click:Connect(function()
+				selectedStoryChapterIdx = idx
+				renderActivePanel()
+			end)
+		end
+
+		local chapter = GameConfig.STORY_CHAPTERS[selectedStoryChapterIdx] or GameConfig.STORY_CHAPTERS[1]
+		if not chapter then
+			return
+		end
+		local chapterUnlocked = chapter.Index <= unlockedChapter
+
+		-- Selected Chapter Header Card
+		local chBanner = Instance.new("Frame")
+		chBanner.Size = UDim2.new(1, -4, 0, 58)
+		chBanner.BackgroundColor3 = Color3.fromRGB(24, 30, 46)
+		chBanner.Parent = panelBody
+		corner(chBanner, 9)
+		stroke(chBanner, Color3.fromRGB(chapter.BadgeColor[1], chapter.BadgeColor[2], chapter.BadgeColor[3]), 1.5)
+
+		local cTitle = Instance.new("TextLabel")
+		cTitle.Size = UDim2.new(1, -20, 0, 24)
+		cTitle.Position = UDim2.new(0, 10, 0, 6)
+		cTitle.BackgroundTransparency = 1
+		cTitle.Font = Enum.Font.GothamBlack
+		cTitle.TextXAlignment = Enum.TextXAlignment.Left
+		cTitle.Text = string.upper(chapter.Title) .. " — " .. chapter.Subtitle
+		cTitle.TextColor3 = Color3.fromRGB(248, 250, 255)
+		cTitle.TextSize = 14
+		cTitle.Parent = chBanner
+
+		local cMeta = Instance.new("TextLabel")
+		cMeta.Size = UDim2.new(1, -20, 0, 20)
+		cMeta.Position = UDim2.new(0, 10, 0, 32)
+		cMeta.BackgroundTransparency = 1
+		cMeta.Font = Enum.Font.Code
+		cMeta.TextXAlignment = Enum.TextXAlignment.Left
+		cMeta.Text = string.format("RIVAL CREW: %s  |  %s", string.upper(chapter.BossCrew), if chapterUnlocked then "UNLOCKED" else "BEAT PREV BOSS TO UNLOCK")
+		cMeta.TextColor3 = if chapterUnlocked then Color3.fromRGB(130, 235, 165) else Color3.fromRGB(255, 130, 135)
+		cMeta.TextSize = 11
+		cMeta.Parent = chBanner
+
+		-- Chapter Events List
+		for evIdx, ev in ipairs(chapter.Events or {}) do
+			local cleared = completedMap[ev.Id] == true
+			local prereqMet = (ev.PrereqEventId == nil) or (completedMap[ev.PrereqEventId] == true)
+			local evUnlocked = chapterUnlocked and prereqMet
+			local opp = GameConfig.GetOpponentById(ev.OpponentId)
+			local isBo3Active = (activeStorySeries ~= nil and activeStorySeries.EventId == ev.Id)
+
+			local card = Instance.new("Frame")
+			card.Size = UDim2.new(1, -4, 0, 102)
+			card.BackgroundColor3 = if cleared
+				then Color3.fromRGB(22, 42, 38)
+				elseif evUnlocked then Color3.fromRGB(24, 30, 46)
+				else Color3.fromRGB(20, 22, 30)
+			card.Parent = panelBody
+			corner(card, 9)
+			stroke(
+				card,
+				if cleared then Color3.fromRGB(70, 210, 130)
+				elseif ev.Type == "BOSS_BO3" or ev.Type == "PINK_SLIP" then Color3.fromRGB(248, 195, 55)
+				elseif evUnlocked then Color3.fromRGB(75, 96, 138)
+				else Color3.fromRGB(44, 48, 60),
+				1.5
+			)
+
+			local eName = Instance.new("TextLabel")
+			eName.Size = UDim2.new(0.66, 0, 0, 22)
+			eName.Position = UDim2.new(0, 10, 0, 6)
+			eName.BackgroundTransparency = 1
+			eName.Font = Enum.Font.GothamBlack
+			eName.TextXAlignment = Enum.TextXAlignment.Left
+			eName.Text = string.format("%d. %s", evIdx, ev.Name)
+			eName.TextColor3 = if evUnlocked then Color3.fromRGB(245, 248, 255) else Color3.fromRGB(130, 138, 155)
+			eName.TextSize = 14
+			eName.Parent = card
+
+			local ruleText = if ev.Challenge and ev.Challenge.Label then ev.Challenge.Label else (ev.DistanceName .. " SHOWDOWN")
+			if isBo3Active then
+				ruleText = string.format("BO3 ACTIVE: YOU %d - %d BOSS", activeStorySeries.PlayerWins or 0, activeStorySeries.BossWins or 0)
+			end
+			local ruleBadge = Instance.new("TextLabel")
+			ruleBadge.Size = UDim2.new(0.64, 0, 0, 18)
+			ruleBadge.Position = UDim2.new(0, 10, 0, 30)
+			ruleBadge.BackgroundColor3 = if ev.Type == "PINK_SLIP"
+				then Color3.fromRGB(215, 70, 195)
+				elseif ev.Type == "BOSS_BO3" then Color3.fromRGB(245, 165, 40)
+				elseif ev.Type == "SHOWDOWN" then Color3.fromRGB(52, 92, 145)
+				else Color3.fromRGB(65, 155, 175)
+			ruleBadge.Font = Enum.Font.GothamBlack
+			ruleBadge.Text = ruleText
+			ruleBadge.TextColor3 = Color3.fromRGB(16, 18, 26)
+			ruleBadge.TextSize = 10
+			ruleBadge.Parent = card
+			corner(ruleBadge, 5)
+
+			local rivalLbl = Instance.new("TextLabel")
+			rivalLbl.Size = UDim2.new(0.66, 0, 0, 18)
+			rivalLbl.Position = UDim2.new(0, 10, 0, 52)
+			rivalLbl.BackgroundTransparency = 1
+			rivalLbl.Font = Enum.Font.Code
+			rivalLbl.TextXAlignment = Enum.TextXAlignment.Left
+			rivalLbl.Text = string.format("VS %s (%s)", opp.Name, ev.DistanceName)
+			rivalLbl.TextColor3 = Color3.fromRGB(170, 195, 232)
+			rivalLbl.TextSize = 11
+			rivalLbl.Parent = card
+
+			local extra = ""
+			if ev.RewardCarId then
+				local bCar = GameConfig.GetCarById(ev.RewardCarId)
+				local claimed = story.ClaimedBossCars and story.ClaimedBossCars[ev.RewardCarId]
+				extra = if claimed then " | CAR WON" else (" | WIN " .. bCar.Name)
+			elseif ev.UnlockTrackId then
+				local uTrk = GameConfig.GetTrackById(ev.UnlockTrackId)
+				extra = " | UNLOCKS " .. (uTrk.ShortName or uTrk.Name)
+			end
+
+			local rewLbl = Instance.new("TextLabel")
+			rewLbl.Size = UDim2.new(0.68, 0, 0, 20)
+			rewLbl.Position = UDim2.new(0, 10, 0, 74)
+			rewLbl.BackgroundTransparency = 1
+			rewLbl.Font = Enum.Font.Code
+			rewLbl.TextXAlignment = Enum.TextXAlignment.Left
+			rewLbl.TextTruncate = Enum.TextTruncate.AtEnd
+			rewLbl.Text = string.format("%s + %d REP%s", formatMoney(ev.CashReward or 0), ev.RepReward or 0, extra)
+			rewLbl.TextColor3 = Color3.fromRGB(130, 240, 165)
+			rewLbl.TextSize = 11
+			rewLbl.Parent = card
+
+			local btn = Instance.new("TextButton")
+			btn.Size = UDim2.new(0, 104, 0, 48)
+			btn.Position = UDim2.new(1, -114, 0.5, -24)
+			btn.Font = Enum.Font.GothamBlack
+			btn.TextSize = 13
+			btn.Parent = card
+			corner(btn, 8)
+
+			if not evUnlocked then
+				btn.BackgroundColor3 = Color3.fromRGB(48, 52, 64)
+				btn.Text = "LOCKED"
+				btn.TextColor3 = Color3.fromRGB(135, 142, 160)
+			elseif isBo3Active then
+				btn.BackgroundColor3 = Color3.fromRGB(245, 165, 35)
+				btn.Text = "NEXT\nHEAT!"
+				btn.TextColor3 = Color3.fromRGB(18, 20, 26)
+			elseif cleared then
+				btn.BackgroundColor3 = Color3.fromRGB(52, 118, 205)
+				btn.Text = "CLEARED\nREPLAY"
+				btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+			else
+				btn.BackgroundColor3 = Color3.fromRGB(45, 185, 95)
+				btn.Text = "RACE!"
+				btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+			end
+
+			btn.MouseButton1Click:Connect(function()
+				if evUnlocked and callbacks.OnStartStoryEvent then
+					panel.Visible = false
+					activeTab = nil
+					callbacks.OnStartStoryEvent(ev.Id, isAutoTrans)
+				end
+			end)
+		end
+	end
 
 	local function buildRacePanel()
 		panelTitle.Text = "RACE HUB: LEAGUES & BRACKETS"
@@ -1403,7 +1660,7 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 		end)
 
 		local sellVal = estimateClientSellValue(cCar.Id)
-		local canSell = (#ownedList > 1)
+		local canSell = (#ownedList > 1) and (not cCar.BossExclusive)
 		local isConfirming = (confirmSellCarId == cCar.Id)
 		local sellBtn = Instance.new("TextButton")
 		sellBtn.Size = UDim2.new(0.46, 0, 0, 34)
@@ -1413,8 +1670,9 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 			elseif isConfirming then Color3.fromRGB(220, 48, 58)
 			else Color3.fromRGB(135, 58, 68)
 		sellBtn.Font = Enum.Font.GothamBlack
-		sellBtn.Text = if not canSell
-			then "CANNOT SELL LAST"
+		sellBtn.Text = if cCar.BossExclusive
+			then "BOSS TROPHY"
+			elseif not canSell then "CANNOT SELL LAST"
 			elseif isConfirming then ("CONFIRM SELL +" .. formatMoney(sellVal))
 			else ("SELL +" .. formatMoney(sellVal))
 		sellBtn.TextColor3 = if canSell then Color3.fromRGB(255, 240, 240) else Color3.fromRGB(150, 155, 168)
@@ -1539,6 +1797,10 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 				btn.BackgroundColor3 = Color3.fromRGB(60, 115, 215)
 				btn.Text = "SELECT"
 				btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+			elseif car.BossExclusive then
+				btn.BackgroundColor3 = Color3.fromRGB(98, 48, 125)
+				btn.Text = "PINK-SLIP\nSTORY BOSS"
+				btn.TextColor3 = Color3.fromRGB(255, 225, 130)
 			else
 				local canAfford = (currentProfile.Cash or 0) >= car.Price
 				btn.BackgroundColor3 = if canAfford then Color3.fromRGB(235, 155, 35) else Color3.fromRGB(65, 68, 78)
@@ -1764,7 +2026,9 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 
 	renderActivePanel = function()
 		clearBody()
-		if activeTab == "RACE" then
+		if activeTab == "STORY" then
+			buildStoryPanel()
+		elseif activeTab == "RACE" then
 			buildRacePanel()
 		elseif activeTab == "PARTS" then
 			buildPartsPanel()
@@ -1783,12 +2047,12 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 	end)
 
 	-----------------------------------------------------------------
-	-- BOTTOM NAVIGATION DOCK
+	-- BOTTOM NAVIGATION DOCK (7 Buttons: STORY, RACE, PARTS, PAINT, CARS, TUNING, DYNO)
 	-----------------------------------------------------------------
 	local dock = Instance.new("Frame")
 	dock.Name = "BottomDock"
-	dock.Size = UDim2.new(0, 740, 0, 68)
-	dock.Position = UDim2.new(0.5, -370, 1, -84)
+	dock.Size = UDim2.new(0, 826, 0, 68)
+	dock.Position = UDim2.new(0.5, -413, 1, -84)
 	dock.BackgroundColor3 = Color3.fromRGB(16, 19, 28)
 	dock.BackgroundTransparency = 0.08
 	dock.Parent = gui
@@ -1796,18 +2060,19 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 	stroke(dock, Color3.fromRGB(68, 82, 114), 2)
 
 	local navButtons = {
+		{ Id = "STORY", Label = "STORY", Color = Color3.fromRGB(210, 148, 30) },
 		{ Id = "RACE", Label = "RACE!", Color = Color3.fromRGB(45, 185, 95) },
-		{ Id = "PARTS", Label = "PARTS SHOP", Color = Color3.fromRGB(235, 145, 35) },
-		{ Id = "PAINT", Label = "PAINT & BODY", Color = Color3.fromRGB(145, 80, 225) },
-		{ Id = "CARS", Label = "DEALERSHIP", Color = Color3.fromRGB(50, 130, 230) },
-		{ Id = "TUNING", Label = "GEAR TUNER", Color = Color3.fromRGB(68, 84, 115) },
-		{ Id = "DYNO", Label = "DYNO RUN", Color = Color3.fromRGB(215, 60, 75) },
+		{ Id = "PARTS", Label = "PARTS", Color = Color3.fromRGB(235, 125, 35) },
+		{ Id = "PAINT", Label = "PAINT", Color = Color3.fromRGB(145, 80, 225) },
+		{ Id = "CARS", Label = "GARAGE", Color = Color3.fromRGB(50, 130, 230) },
+		{ Id = "TUNING", Label = "TUNER", Color = Color3.fromRGB(68, 84, 115) },
+		{ Id = "DYNO", Label = "DYNO", Color = Color3.fromRGB(215, 60, 75) },
 	}
 
 	for idx, nav in ipairs(navButtons) do
 		local b = Instance.new("TextButton")
-		b.Size = UDim2.new(0, 112, 0, 48)
-		b.Position = UDim2.new(0, 14 + (idx - 1) * 120, 0.5, -24)
+		b.Size = UDim2.new(0, 106, 0, 48)
+		b.Position = UDim2.new(0, 14 + (idx - 1) * 115, 0.5, -24)
 		b.BackgroundColor3 = nav.Color
 		b.Font = Enum.Font.GothamBlack
 		b.Text = nav.Label
@@ -1845,6 +2110,19 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 			dynoCard.Visible = false
 			bracketBackdrop.Visible = false
 		end
+	end
+
+	function api.SetStorySeriesState(series: any?)
+		activeStorySeries = series
+		if panel.Visible and activeTab == "STORY" then
+			renderActivePanel()
+		end
+	end
+
+	function api.OpenTab(tabId: string)
+		activeTab = tabId
+		panel.Visible = true
+		renderActivePanel()
 	end
 
 	function api.SetTournamentState(bracket: any?, openModal: boolean?)

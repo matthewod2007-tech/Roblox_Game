@@ -6,6 +6,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Conv
 ## [Unreleased]
 
 ### Added
+- **Phase 4 — Story Mode ("Street to Apex" Campaign):**
+  - 5-chapter, 32-event Story Campaign in `StoryData.luau` (`Cold Start`, `Harbor Heat`, `Neon Midnight`, `Coastline Thunder`, `The Apex Crown`) with 5 Specialty Challenges (`Reaction Trial`, `Dial-In Bracket`, `Wet Launch`, `Top-Speed Trap`, `Sleeper Spec`), Best-of-3 Chapter Bosses, Track Unlocks, and Pink-Slip Boss Car rematches.
+  - 5 exclusive **Pink-Slip Boss Trophy Cars** in `CarsData.luau` (`boss_frostbite_wrx`, `boss_dockside_s15`, `boss_wangan_gtr`, `boss_ironhorse_hemi`, `boss_sovereign_x`, 29 total cars) with custom Boss cosmetics and buy/sell protection.
+  - Server-authoritative `StoryService.luau` (`StartStoryEvent`, `GetStorySeriesState` remotes) validating chapter/event prerequisites, specialty rules, Best-of-3 series state, Reputation, Track unlocks, and one-time Boss Car grants.
+  - Skippable pixel-styled `DialogueUI.luau` pre-race & post-race character dialogue banners (*Wrench*, *Mina*, and all 5 crew bosses).
+  - **STORY** Chapter Map tab in `GarageUI.luau` (7-button dock) and live Specialty Objective HUD indicators in `RaceHUD.luau` / `PixelCarClient.luau`.
 - **Phase 3 — Expanded Opponents, Rival Crews & Bracket Tournaments:**
   - 30 named AI opponents across 6 Racing Leagues (`Street Amateur`, `Midnight Tuners`, `Muscle Heavyweights`, `Pro Street`, `Outlaw Radial`, `Apex Unlimited`) in `OpponentsData.luau` with full cosmetics and `AIProfile` driving profiles.
   - Realistic AI race kinematics (`CreateAIRacePlan` / `EvaluateAIAtTime`) with sampled reaction times, launch torque vs. top-end pull curves, shift consistency variance, and visible mid-run NOS flame bursts, plus Class-Matched Quick Race (`±30` rating) in `CarPhysics.luau`.

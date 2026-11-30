@@ -22,6 +22,7 @@ local TrackBuilder = require(Modules:WaitForChild("TrackBuilder"))
 
 local RaceHUD = require(script.Parent:WaitForChild("RaceHUD"))
 local GarageUI = require(script.Parent:WaitForChild("GarageUI"))
+local DialogueUI = require(script.Parent:WaitForChild("DialogueUI"))
 local SoundController = require(script.Parent:WaitForChild("SoundController"))
 
 -- RemoteFunctions
@@ -36,6 +37,8 @@ local SubmitRaceResult = Remotes:WaitForChild("SubmitRaceResult") :: RemoteFunct
 local StartTournament = Remotes:WaitForChild("StartTournament") :: RemoteFunction
 local GetTournamentState = Remotes:WaitForChild("GetTournamentState") :: RemoteFunction
 local AbandonTournament = Remotes:WaitForChild("AbandonTournament") :: RemoteFunction
+local StartStoryEvent = Remotes:WaitForChild("StartStoryEvent") :: RemoteFunction
+local GetStorySeriesState = Remotes:WaitForChild("GetStorySeriesState") :: RemoteFunction
 
 ---------------------------------------------------------------------
 -- CLIENT STATE
@@ -51,6 +54,8 @@ local profile: any = GameConfig.CreateDefaultProfile()
 local stats = CarPhysics.ComputeStats(profile)
 local activeTrack: any = GameConfig.GetTrackById("alpine_highway")
 local activeTournament: any = nil
+local activeStorySeries: any = nil
+local pendingPostDialogue: { lines: any, subtitle: string }? = nil
 
 -- Dedicated local folder for spawned 3D cars
 local localCarsFolder = Instance.new("Folder")
@@ -73,7 +78,10 @@ local camShake = 0
 
 -- Race runtime state
 local raceSession = {
-	RaceMode = "STANDARD" :: "STANDARD" | "QUICK_RACE" | "TOURNAMENT",
+	RaceMode = "STANDARD" :: "STANDARD" | "QUICK_RACE" | "TOURNAMENT" | "STORY",
+	StoryEvent = nil :: any,
+	StorySeries = nil :: any,
+	LastStoryCompleted = false,
 	Track = GameConfig.GetTrackById("alpine_highway"),
 	Opponent = GameConfig.OPPONENTS[1],
 	AIPlan = nil :: CarPhysics.AIRacePlan?,
@@ -112,6 +120,7 @@ local dynoPeaked = false
 
 local raceHud: any = nil
 local garageUi: any = nil
+local dialogueUi: any = nil
 
 ---------------------------------------------------------------------
 -- CAR SPAWNING / VISUAL REFRESH
@@ -251,12 +260,28 @@ local function loadTrackBiome(trackId: string)
 	end
 end
 
+local function buildStoryObjectiveText(ev: any, series: any?): string?
+	if not ev then
+		return nil
+	end
+	if ev.Type == "BOSS_BO3" then
+		local pw = if series then (series.PlayerWins or 0) else 0
+		local bw = if series then (series.BossWins or 0) else 0
+		return string.format("BOSS BO3 SERIES: YOU %d - %d BOSS (FIRST TO 2)", pw, bw)
+	elseif ev.Challenge and ev.Challenge.Label then
+		return "OBJECTIVE: " .. ev.Challenge.Label
+	end
+	return "STORY SHOWDOWN: BEAT " .. string.upper(GameConfig.GetOpponentById(ev.OpponentId).Name)
+end
+
 local function startRaceWithOpponent(
 	opp: any,
 	trackId: string,
 	distanceName: string,
 	isAuto: boolean,
-	raceMode: ("STANDARD" | "QUICK_RACE" | "TOURNAMENT")
+	raceMode: ("STANDARD" | "QUICK_RACE" | "TOURNAMENT" | "STORY"),
+	storyEvent: any?,
+	storySeries: any?
 )
 	loadTrackBiome(trackId)
 	local validDist = if GameConfig.TrackSupportsDistance(activeTrack.Id, distanceName)
@@ -268,6 +293,9 @@ local function startRaceWithOpponent(
 	local aiPlan = CarPhysics.CreateAIRacePlan(opp, validDist, activeTrack)
 
 	raceSession.RaceMode = raceMode
+	raceSession.StoryEvent = storyEvent
+	raceSession.StorySeries = storySeries
+	raceSession.LastStoryCompleted = false
 	raceSession.Track = activeTrack
 	raceSession.Opponent = opp
 	raceSession.AIPlan = aiPlan
@@ -312,8 +340,13 @@ local function startRaceWithOpponent(
 		headerTag = (rNames[activeTournament.CurrentRound] or "CUP") .. " • " .. headerTag
 	elseif raceMode == "QUICK_RACE" then
 		headerTag = "MATCH • " .. headerTag
+	elseif raceMode == "STORY" and storyEvent then
+		headerTag = "STORY • " .. headerTag
 	end
 	raceHud.ConfigureRace(validDist, isAuto, stats.NosDuration > 0, headerTag)
+	if raceMode == "STORY" and storyEvent then
+		raceHud.SetObjective(buildStoryObjectiveText(storyEvent, storySeries), Color3.fromRGB(255, 225, 90))
+	end
 	raceHud.SetBurnoutVisible(true)
 	raceHud.UpdateBurnout(raceSession.Sim.TireTemp, BURNOUT_MAX_TIME)
 	raceHud.ShowCallout(
@@ -343,6 +376,41 @@ local function startQuickRace(trackId: string, distanceName: string, isAuto: boo
 	stats = CarPhysics.ComputeStats(profile)
 	local matchedOpp = CarPhysics.GenerateQuickRaceOpponent(stats)
 	startRaceWithOpponent(matchedOpp, trackId, distanceName, isAuto, "QUICK_RACE")
+end
+
+local function startStoryEvent(eventId: string, isAuto: boolean, skipPreDialogue: boolean?)
+	task.spawn(function()
+		local ok, res = pcall(function()
+			return StartStoryEvent:InvokeServer(eventId)
+		end)
+		if not ok or not res or not res.Success then
+			garageUi.ShowToast((res and res.Message) or "Cannot start story event.", true)
+			return
+		end
+
+		local ev = GameConfig.FindStoryEventById(eventId)
+		if not ev then
+			return
+		end
+		activeStorySeries = res.Series
+		garageUi.SetStorySeriesState(activeStorySeries)
+		loadTrackBiome(ev.TrackId)
+		local opp = GameConfig.GetOpponentById(ev.OpponentId)
+
+		local shouldShowPre = (not skipPreDialogue)
+			and ev.PreDialogue
+			and #ev.PreDialogue > 0
+			and (not res.Series or (res.Series.GameNum or 1) <= 1)
+
+		if shouldShowPre then
+			garageUi.SetVisible(false)
+			dialogueUi.Show(ev.PreDialogue, ev.Name, function()
+				startRaceWithOpponent(opp, ev.TrackId, ev.DistanceName, isAuto, "STORY", ev, res.Series)
+			end)
+		else
+			startRaceWithOpponent(opp, ev.TrackId, ev.DistanceName, isAuto, "STORY", ev, res.Series)
+		end
+	end)
 end
 
 local function startTournamentHeat(isAuto: boolean)
@@ -393,11 +461,14 @@ local function finishRace(falseStart: boolean)
 		local ok, res = pcall(function()
 			return SubmitRaceResult:InvokeServer({
 				RaceMode = raceSession.RaceMode,
+				StoryEventId = if raceSession.StoryEvent then raceSession.StoryEvent.Id else nil,
 				TrackId = raceSession.Track.Id,
 				OpponentId = raceSession.Opponent.Id,
 				DistanceName = raceSession.DistanceName,
 				PlayerET = playerET,
 				OpponentET = raceSession.OpponentET,
+				ReactionTime = raceSession.ReactionTime,
+				SixtyFt = raceSession.SixtyFtTime,
 				TrapMPH = raceSession.TrapMPH,
 				PerfectShifts = raceSession.PerfectShifts,
 				FalseStart = falseStart,
@@ -410,7 +481,9 @@ local function finishRace(falseStart: boolean)
 
 			local tBanner: string? = nil
 			local crateLabel: string? = nil
+			local storyBonusLines: { string }? = nil
 			local primaryText = "RACE AGAIN"
+
 			if res.TournamentOutcome then
 				local tout = res.TournamentOutcome
 				activeTournament = tout.Tournament
@@ -424,6 +497,44 @@ local function finishRace(falseStart: boolean)
 					primaryText = "VIEW BRACKET"
 				else
 					primaryText = "BRACKET RESULTS"
+				end
+			elseif res.StoryOutcome then
+				local sout = res.StoryOutcome
+				tBanner = sout.StatusBanner
+				raceSession.LastStoryCompleted = sout.EventCompleted == true
+				if sout.Series and not sout.Series.SeriesOver then
+					activeStorySeries = sout.Series
+					primaryText = "NEXT BO3 HEAT"
+				else
+					activeStorySeries = nil
+					primaryText = if sout.EventCompleted then "STORY MAP" else "RETRY EVENT"
+				end
+				garageUi.SetStorySeriesState(activeStorySeries)
+
+				local bLines: { string } = {}
+				if (sout.RepGain or 0) > 0 then
+					table.insert(bLines, string.format("REPUTATION:     +%d REP", sout.RepGain))
+				end
+				if sout.UnlockedTrackName then
+					table.insert(bLines, "TRACK UNLOCKED: " .. string.upper(sout.UnlockedTrackName))
+				end
+				if sout.UnlockedChapterNum then
+					table.insert(bLines, string.format("CHAPTER %d UNLOCKED!", sout.UnlockedChapterNum))
+				end
+				if sout.AwardedBossCarName then
+					table.insert(bLines, "PINK-SLIP WON:  " .. string.upper(sout.AwardedBossCarName))
+					SoundController.PlayCashRegister()
+				end
+				if #bLines > 0 then
+					storyBonusLines = bLines
+				end
+
+				-- Queue post-race story dialogue on first completion!
+				if sout.EventCompleted and sout.FirstClear and raceSession.StoryEvent and raceSession.StoryEvent.PostDialogue then
+					pendingPostDialogue = {
+						lines = raceSession.StoryEvent.PostDialogue,
+						subtitle = raceSession.StoryEvent.Name,
+					}
 				end
 			elseif raceSession.RaceMode == "QUICK_RACE" then
 				primaryText = "NEXT MATCH"
@@ -446,6 +557,7 @@ local function finishRace(falseStart: boolean)
 				NewRecord = res.NewRecord,
 				TournamentBanner = tBanner,
 				CrateLabel = crateLabel,
+				StoryBonusLines = storyBonusLines,
 				PrimaryButtonText = primaryText,
 			})
 		else
@@ -516,6 +628,15 @@ local function doShiftUp()
 		else
 			raceHud.ShowCallout(string.format("LAUNCHED! (R/T %.3fs)", raceSession.ReactionTime), Color3.fromRGB(255, 225, 105))
 		end
+
+		if raceSession.RaceMode == "STORY" and raceSession.StoryEvent and raceSession.StoryEvent.Type == "REACTION_TRIAL" then
+			local maxRT = (raceSession.StoryEvent.Challenge and raceSession.StoryEvent.Challenge.MaxRT) or 0.25
+			local hit = raceSession.ReactionTime <= maxRT
+			raceHud.SetObjective(
+				string.format("REACTION: %.3fs / %.3fs %s", raceSession.ReactionTime, maxRT, if hit then "[PASS!]" else "[TOO SLOW]"),
+				if hit then Color3.fromRGB(75, 250, 140) else Color3.fromRGB(255, 95, 100)
+			)
+		end
 		return
 	end
 
@@ -559,6 +680,23 @@ end
 ---------------------------------------------------------------------
 -- CREATE UIs
 ---------------------------------------------------------------------
+local function exitRaceToGarage(openTab: string?)
+	enterGarage()
+	if pendingPostDialogue then
+		local pd = pendingPostDialogue
+		pendingPostDialogue = nil
+		dialogueUi.Show(pd.lines, pd.subtitle, function()
+			if openTab then
+				garageUi.OpenTab(openTab)
+			end
+		end)
+	elseif openTab then
+		garageUi.OpenTab(openTab)
+	end
+end
+
+dialogueUi = DialogueUI.Create(playerGui)
+
 raceHud = RaceHUD.Create(playerGui, {
 	OnGasChanged = function(pressed)
 		uiGas = pressed
@@ -581,6 +719,14 @@ raceHud = RaceHUD.Create(playerGui, {
 			if activeTournament then
 				garageUi.SetTournamentState(activeTournament, true)
 			end
+		elseif raceSession.RaceMode == "STORY" and raceSession.StoryEvent then
+			if activeStorySeries and activeStorySeries.EventId == raceSession.StoryEvent.Id then
+				startStoryEvent(raceSession.StoryEvent.Id, raceSession.IsAuto, true)
+			elseif raceSession.LastStoryCompleted then
+				exitRaceToGarage("STORY")
+			else
+				startStoryEvent(raceSession.StoryEvent.Id, raceSession.IsAuto, true)
+			end
 		elseif raceSession.RaceMode == "QUICK_RACE" then
 			startQuickRace(raceSession.Track.Id, raceSession.DistanceName, raceSession.IsAuto)
 		else
@@ -588,7 +734,7 @@ raceHud = RaceHUD.Create(playerGui, {
 		end
 	end,
 	OnReturnGarage = function()
-		enterGarage()
+		exitRaceToGarage(nil)
 	end,
 })
 
@@ -598,6 +744,9 @@ garageUi = GarageUI.Create(playerGui, {
 	end,
 	OnStartQuickRace = function(trackId, distName, isAuto)
 		startQuickRace(trackId, distName, isAuto)
+	end,
+	OnStartStoryEvent = function(eventId, isAuto)
+		startStoryEvent(eventId, isAuto, false)
 	end,
 	OnStartTournament = function(tournamentId)
 		task.spawn(function()
@@ -738,7 +887,7 @@ garageUi = GarageUI.Create(playerGui, {
 -- KEYBOARD CONTROLS
 ---------------------------------------------------------------------
 UserInputService.InputBegan:Connect(function(input, gp)
-	if gp then
+	if gp or (dialogueUi and dialogueUi.IsVisible()) then
 		return
 	end
 	local kc = input.KeyCode
@@ -985,13 +1134,42 @@ RunService.RenderStepped:Connect(function(dt)
 		local activeTuning = GameConfig.GetCarSlot(profile).Tuning
 		CarPhysics.Step(sim, stats, activeTuning, throttle, nosHeld, clampedDt, raceSession.Track)
 
-		-- Record splits
+		-- Record splits & update live Story Specialty Challenge objective feedback!
 		if raceSession.SixtyFtTime == 0 and sim.DistanceFt >= 60 then
 			raceSession.SixtyFtTime = raceSession.ElapsedTime
+			if raceSession.RaceMode == "STORY" and raceSession.StoryEvent and raceSession.StoryEvent.Type == "WET_LAUNCH" then
+				local max60 = (raceSession.StoryEvent.Challenge and raceSession.StoryEvent.Challenge.MaxSixtyFt) or 2.35
+				local hit = raceSession.SixtyFtTime <= max60
+				raceHud.SetObjective(
+					string.format("60FT SPLIT: %.3fs / %.2fs %s", raceSession.SixtyFtTime, max60, if hit then "[PASS!]" else "[MISSED]"),
+					if hit then Color3.fromRGB(75, 250, 140) else Color3.fromRGB(255, 95, 100)
+				)
+			end
 		end
 		local speedMPH = sim.SpeedFtSec * 0.681818
 		if speedMPH > raceSession.TrapMPH then
 			raceSession.TrapMPH = speedMPH
+		end
+		if raceSession.RaceMode == "STORY" and raceSession.StoryEvent then
+			local evType = raceSession.StoryEvent.Type
+			if evType == "TOP_SPEED_TRAP" then
+				local minMPH = (raceSession.StoryEvent.Challenge and raceSession.StoryEvent.Challenge.MinTrapMPH) or 155
+				local hit = raceSession.TrapMPH >= minMPH
+				raceHud.SetObjective(
+					string.format("SPEED TRAP: %.0f / %d MPH %s", raceSession.TrapMPH, minMPH, if hit then "[TARGET HIT!]" else ""),
+					if hit then Color3.fromRGB(75, 250, 140) else Color3.fromRGB(255, 225, 90)
+				)
+			elseif evType == "DIAL_IN" and raceSession.StoryEvent.Challenge then
+				local dMin = raceSession.StoryEvent.Challenge.DialMinET or 10.0
+				local dMax = raceSession.StoryEvent.Challenge.DialMaxET or 14.0
+				local tNow = raceSession.ElapsedTime
+				local inWin = (tNow >= dMin and tNow <= dMax)
+				local over = (tNow > dMax)
+				raceHud.SetObjective(
+					string.format("DIAL-IN: %.2fs - %.2fs (NOW %.2fs)", dMin, dMax, tNow),
+					if inWin then Color3.fromRGB(75, 250, 140) elseif over then Color3.fromRGB(255, 95, 100) else Color3.fromRGB(255, 225, 90)
+				)
+			end
 		end
 
 		-- Update AI opponent position along its realistic AIProfile curve (RT, Launch vs Top-End, NOS surge!)
@@ -1116,6 +1294,13 @@ task.spawn(function()
 	if tOk and type(tData) == "table" then
 		activeTournament = tData
 		garageUi.SetTournamentState(activeTournament, false)
+	end
+	local sOk, sData = pcall(function()
+		return GetStorySeriesState:InvokeServer()
+	end)
+	if sOk and type(sData) == "table" then
+		activeStorySeries = sData
+		garageUi.SetStorySeriesState(activeStorySeries)
 	end
 	rebuildPlayerCar()
 	enterGarage()

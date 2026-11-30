@@ -99,6 +99,10 @@ function ShopService.BuyCar(player: Player, carId: any)
 		}
 	end
 
+	if car.BossExclusive then
+		return { Success = false, Message = "Win this car in Story Mode Pink-Slip!" }
+	end
+
 	if profile.Cash < car.Price then
 		return { Success = false, Message = "Not enough cash!" }
 	end
@@ -179,6 +183,9 @@ function ShopService.SellCar(player: Player, carId: any)
 	end
 
 	local car = GameConfig.GetCarById(carId)
+	if car.BossExclusive then
+		return { Success = false, Message = "Cannot sell one-of-one Boss Trophy car!" }
+	end
 	local refund = ShopService.EstimateCarSellValue(profile, carId)
 
 	profile.GarageSlots[carId] = nil

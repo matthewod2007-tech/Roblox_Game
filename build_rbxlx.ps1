@@ -255,7 +255,9 @@ $remoteDefinitions = @(
     @{ Name = "SubmitRaceResult";   Class = "RemoteFunction" },
     @{ Name = "StartTournament";    Class = "RemoteFunction" },
     @{ Name = "GetTournamentState"; Class = "RemoteFunction" },
-    @{ Name = "AbandonTournament";  Class = "RemoteFunction" }
+    @{ Name = "AbandonTournament";  Class = "RemoteFunction" },
+    @{ Name = "StartStoryEvent";    Class = "RemoteFunction" },
+    @{ Name = "GetStorySeriesState"; Class = "RemoteFunction" }
 )
 $remotesXml = ($remoteDefinitions | ForEach-Object { New-RemoteXml $_.Class $_.Name }) -join "`n"
 
