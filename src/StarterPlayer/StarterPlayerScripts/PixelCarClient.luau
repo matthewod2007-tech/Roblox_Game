@@ -3,9 +3,11 @@
 -- Main client controller for Pixel Drag Racer: 2.5D camera, garage/dyno mode,
 -- 60fps drag racing loop, input handling, and UI coordination.
 
+local GuiService = game:GetService("GuiService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
+local StarterGui = game:GetService("StarterGui")
 local UserInputService = game:GetService("UserInputService")
 
 local localPlayer = Players.LocalPlayer
@@ -20,10 +22,48 @@ local CarPhysics = require(Modules:WaitForChild("CarPhysics"))
 local CarBuilder = require(Modules:WaitForChild("CarBuilder"))
 local TrackBuilder = require(Modules:WaitForChild("TrackBuilder"))
 
+local InputResponsive = require(script.Parent:WaitForChild("InputResponsive"))
 local RaceHUD = require(script.Parent:WaitForChild("RaceHUD"))
 local GarageUI = require(script.Parent:WaitForChild("GarageUI"))
 local DialogueUI = require(script.Parent:WaitForChild("DialogueUI"))
 local SoundController = require(script.Parent:WaitForChild("SoundController"))
+
+---------------------------------------------------------------------
+-- MOBILE & CONTROLLER ENVIRONMENT SETUP
+---------------------------------------------------------------------
+-- Hide default Roblox mobile thumbstick / jump button so phone HUD stays 100% unobstructed
+UserInputService.ModalEnabled = true
+GuiService.AutoSelectGuiEnabled = true
+
+task.spawn(function()
+	pcall(function()
+		StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.Backpack, false)
+		StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.Health, false)
+	end)
+	-- Disable PlayerModule character controls & hide TouchGui if present
+	pcall(function()
+		local playerScripts = localPlayer:WaitForChild("PlayerScripts", 5)
+		if playerScripts then
+			local pm = playerScripts:FindFirstChild("PlayerModule")
+			if pm and pm:IsA("ModuleScript") then
+				local controls = (require(pm) :: any):GetControls()
+				if controls and controls.Disable then
+					controls:Disable()
+				end
+			end
+		end
+	end)
+	local existingTouchGui = playerGui:FindFirstChild("TouchGui")
+	if existingTouchGui and existingTouchGui:IsA("ScreenGui") then
+		existingTouchGui.Enabled = false
+	end
+end)
+
+playerGui.ChildAdded:Connect(function(child)
+	if child.Name == "TouchGui" and child:IsA("ScreenGui") then
+		child.Enabled = false
+	end
+end)
 
 -- RemoteFunctions
 local GetPlayerData = Remotes:WaitForChild("GetPlayerData") :: RemoteFunction
@@ -68,8 +108,12 @@ local aiRig: CarBuilder.CarRig? = nil
 -- Input state
 local keyGas = false
 local uiGas = false
+local padGas = 0.0
 local keyNos = false
 local uiNos = false
+local padNosL2 = false
+local padNosBtn = false
+local lastGarageTriggerTime = 0
 
 -- Camera state
 local camPos = Vector3.new(GARAGE_X + 2, 7.5, 42)
@@ -185,9 +229,13 @@ local function enterGarage()
 	mode = "GARAGE"
 	keyGas = false
 	uiGas = false
+	padGas = 0.0
 	keyNos = false
 	uiNos = false
+	padNosL2 = false
+	padNosBtn = false
 	dynoTimer = 0
+	InputResponsive.StopHaptics()
 
 	if aiRig then
 		aiRig:Destroy()
@@ -198,6 +246,11 @@ local function enterGarage()
 	garageUi.SetVisible(true)
 	garageUi.SetDynoDisplay(false)
 	garageUi.UpdateProfile(profile)
+	task.defer(function()
+		if mode == "GARAGE" and not (dialogueUi and dialogueUi.IsVisible()) then
+			garageUi.FocusDefault()
+		end
+	end)
 
 	if playerRig then
 		playerRig:SetEffects(0, false, false, false)
@@ -234,14 +287,17 @@ local function stageFromBurnout()
 	raceHud.SetTreeState(0, false, false)
 
 	local bonusPct = math.floor((sim.LaunchGripBonus - 1) * 100 + 0.5)
+	local st = InputResponsive.GetState()
+	local gasHint = if st.InputMode == "Touch" then "HOLD GAS" else ("HOLD [" .. InputResponsive.GetGlyph("GAS", st) .. "]")
+	local shiftHint = if st.InputMode == "Touch" then "TAP SHIFT+" else ("TAP [" .. InputResponsive.GetGlyph("SHIFT_UP", st) .. "]")
 	if raceSession.IsAuto then
 		raceHud.ShowCallout(
-			string.format("STAGED (+%d%% GRIP) — HOLD [W], AUTO LAUNCH ON GREEN!", bonusPct),
+			string.format("STAGED (+%d%% GRIP) — %s, AUTO LAUNCH ON GREEN!", bonusPct, gasHint),
 			Color3.fromRGB(255, 230, 105)
 		)
 	else
 		raceHud.ShowCallout(
-			string.format("STAGED (+%d%% GRIP) — HOLD [W], TAP [E] ON GREEN!", bonusPct),
+			string.format("STAGED (+%d%% GRIP) — %s, %s ON GREEN!", bonusPct, gasHint, shiftHint),
 			Color3.fromRGB(255, 230, 105)
 		)
 	end
@@ -329,8 +385,12 @@ local function startRaceWithOpponent(
 	mode = "BURNOUT"
 	keyGas = false
 	uiGas = false
+	padGas = 0.0
 	keyNos = false
 	uiNos = false
+	padNosL2 = false
+	padNosBtn = false
+	GuiService.SelectedObject = nil
 
 	garageUi.SetVisible(false)
 	raceHud.SetVisible(true)
@@ -349,8 +409,12 @@ local function startRaceWithOpponent(
 	end
 	raceHud.SetBurnoutVisible(true)
 	raceHud.UpdateBurnout(raceSession.Sim.TireTemp, BURNOUT_MAX_TIME)
+	local st = InputResponsive.GetState()
+	local burnHint = if st.InputMode == "Touch"
+		then "HOLD GAS FOR BURNOUT, TAP STAGE!"
+		else string.format("HOLD [%s] FOR BURNOUT, [%s] TO STAGE!", InputResponsive.GetGlyph("GAS", st), InputResponsive.GetGlyph("STAGE", st))
 	raceHud.ShowCallout(
-		string.format("VS %s — HOLD [W] FOR BURNOUT, [E] TO STAGE!", string.upper(opp.Name)),
+		string.format("VS %s — %s", string.upper(opp.Name), burnHint),
 		Color3.fromRGB(255, 200, 75)
 	)
 
@@ -445,6 +509,14 @@ local function finishRace(falseStart: boolean)
 	raceSession.FalseStart = falseStart
 	keyNos = false
 	uiNos = false
+	padNosL2 = false
+	padNosBtn = false
+	padGas = 0.0
+	if falseStart then
+		InputResponsive.PulseHaptic(0.85, 0.85, 0.28)
+	else
+		InputResponsive.StopHaptics()
+	end
 
 	local playerET = if falseStart then 99.999 else raceSession.PlayerFinishET
 	if playerET <= 0 then
@@ -614,6 +686,7 @@ local function doShiftUp()
 		camShake = 0.65
 		raceSession.BackfireTimer = 0.16
 		SoundController.PlayLaunch()
+		InputResponsive.PulseHaptic(0.65, 0.35, 0.16)
 
 		-- Launch RPM / 2-Step Launch Control bonus!
 		local activeTuning = GameConfig.GetCarSlot(profile).Tuning
@@ -653,10 +726,12 @@ local function doShiftUp()
 			raceSession.PerfectShifts += 1
 			sim.ShiftBoostTimer = 0.45
 			camShake = 0.5
+			InputResponsive.PulseHaptic(0.25, 0.55, 0.10)
 			raceHud.ShowCallout("PERFECT SHIFT! +$120", Color3.fromRGB(75, 255, 135))
 		elseif quality == "GOOD" then
 			sim.ShiftBoostTimer = 0.2
 			camShake = 0.25
+			InputResponsive.PulseHaptic(0.12, 0.22, 0.06)
 			raceHud.ShowCallout("GOOD SHIFT", Color3.fromRGB(145, 220, 255))
 		elseif quality == "OVERREV" then
 			raceHud.ShowCallout("OVER-REV!", Color3.fromRGB(255, 90, 95))
@@ -695,6 +770,20 @@ local function exitRaceToGarage(openTab: string?)
 	end
 end
 
+local function toggleMute(): boolean
+	local isMuted = SoundController.ToggleMute()
+	if garageUi then
+		garageUi.SetMutedVisual(isMuted)
+	end
+	if raceHud then
+		raceHud.SetMutedVisual(isMuted)
+	end
+	if mode == "GARAGE" or mode == "DYNO" then
+		garageUi.ShowToast(if isMuted then "Audio Muted" else "Audio Unmuted", false)
+	end
+	return isMuted
+end
+
 dialogueUi = DialogueUI.Create(playerGui)
 
 raceHud = RaceHUD.Create(playerGui, {
@@ -712,6 +801,9 @@ raceHud = RaceHUD.Create(playerGui, {
 	end,
 	OnStageFromBurnout = function()
 		stageFromBurnout()
+	end,
+	OnToggleMute = function()
+		return toggleMute()
 	end,
 	OnRaceAgain = function()
 		if raceSession.RaceMode == "TOURNAMENT" then
@@ -881,16 +973,90 @@ garageUi = GarageUI.Create(playerGui, {
 	OnStartDyno = function()
 		startDynoRun()
 	end,
+	OnToggleMute = function()
+		return toggleMute()
+	end,
 })
 
 ---------------------------------------------------------------------
--- KEYBOARD CONTROLS
+-- KEYBOARD & GAMEPAD CONTROLLER INPUTS
 ---------------------------------------------------------------------
+local function isGamepadInput(input: InputObject): boolean
+	return tostring(input.UserInputType):sub(1, 7) == "Gamepad"
+end
+
+local function isActiveDrivingMode(): boolean
+	return mode == "BURNOUT" or mode == "STAGING" or mode == "RACING"
+end
+
 UserInputService.InputBegan:Connect(function(input, gp)
-	if gp or (dialogueUi and dialogueUi.IsVisible()) then
+	if dialogueUi and dialogueUi.IsVisible() then
 		return
 	end
 	local kc = input.KeyCode
+
+	-- GAMEPAD CONTROLS (Xbox / PlayStation / Switch / Mobile Bluetooth Controllers)
+	if isGamepadInput(input) then
+		if kc == Enum.KeyCode.ButtonL3 then
+			toggleMute()
+			return
+		end
+
+		if isActiveDrivingMode() then
+			if kc == Enum.KeyCode.ButtonR2 then
+				local z = input.Position.Z
+				padGas = if z > 0.08 then math.clamp((z - 0.08) / 0.92, 0, 1) else 1.0
+			elseif kc == Enum.KeyCode.ButtonR1 or kc == Enum.KeyCode.ButtonA or kc == Enum.KeyCode.DPadUp then
+				doShiftUp()
+			elseif kc == Enum.KeyCode.ButtonL1 or kc == Enum.KeyCode.ButtonX or kc == Enum.KeyCode.DPadDown then
+				doShiftDown()
+			elseif kc == Enum.KeyCode.ButtonL2 then
+				padNosL2 = true
+			elseif kc == Enum.KeyCode.ButtonY then
+				padNosBtn = true
+			end
+			return
+		end
+
+		if mode == "FINISHED" then
+			if kc == Enum.KeyCode.ButtonB and raceHud and raceHud.IsResultsVisible() then
+				exitRaceToGarage(nil)
+			end
+			return
+		end
+
+		if mode == "GARAGE" then
+			if kc == Enum.KeyCode.ButtonL1 then
+				garageUi.CycleTab(-1)
+			elseif kc == Enum.KeyCode.ButtonR1 then
+				garageUi.CycleTab(1)
+			elseif kc == Enum.KeyCode.ButtonL2 then
+				local now = os.clock()
+				if now - lastGarageTriggerTime > 0.18 then
+					lastGarageTriggerTime = now
+					garageUi.CycleSubTab(-1)
+				end
+			elseif kc == Enum.KeyCode.ButtonR2 then
+				local now = os.clock()
+				if now - lastGarageTriggerTime > 0.18 then
+					lastGarageTriggerTime = now
+					garageUi.CycleSubTab(1)
+				end
+			elseif kc == Enum.KeyCode.ButtonB then
+				garageUi.HandleBack()
+			elseif kc == Enum.KeyCode.ButtonY then
+				if not garageUi.IsBracketOpen() and not garageUi.IsPanelOpen() then
+					startDynoRun()
+				end
+			end
+		end
+		return
+	end
+
+	-- KEYBOARD CONTROLS
+	if gp then
+		return
+	end
 	if kc == Enum.KeyCode.W or kc == Enum.KeyCode.Up then
 		keyGas = true
 	elseif kc == Enum.KeyCode.E or kc == Enum.KeyCode.Right or kc == Enum.KeyCode.LeftShift then
@@ -900,19 +1066,57 @@ UserInputService.InputBegan:Connect(function(input, gp)
 	elseif kc == Enum.KeyCode.F or kc == Enum.KeyCode.Space then
 		keyNos = true
 	elseif kc == Enum.KeyCode.M then
-		local isMuted = SoundController.ToggleMute()
-		if mode == "GARAGE" or mode == "DYNO" then
-			garageUi.ShowToast(if isMuted then "Audio Muted [M]" else "Audio Unmuted [M]", false)
+		toggleMute()
+	end
+end)
+
+UserInputService.InputChanged:Connect(function(input)
+	if not isGamepadInput(input) then
+		return
+	end
+	local kc = input.KeyCode
+	if isActiveDrivingMode() then
+		if kc == Enum.KeyCode.ButtonR2 then
+			local z = input.Position.Z
+			padGas = if z > 0.08 then math.clamp((z - 0.08) / 0.92, 0, 1) else 0.0
+		elseif kc == Enum.KeyCode.ButtonL2 then
+			padNosL2 = (input.Position.Z > 0.25)
 		end
 	end
 end)
 
 UserInputService.InputEnded:Connect(function(input)
 	local kc = input.KeyCode
+	if isGamepadInput(input) then
+		if kc == Enum.KeyCode.ButtonR2 then
+			padGas = 0.0
+		elseif kc == Enum.KeyCode.ButtonL2 then
+			padNosL2 = false
+		elseif kc == Enum.KeyCode.ButtonY then
+			padNosBtn = false
+		end
+		return
+	end
+
 	if kc == Enum.KeyCode.W or kc == Enum.KeyCode.Up then
 		keyGas = false
 	elseif kc == Enum.KeyCode.F or kc == Enum.KeyCode.Space then
 		keyNos = false
+	end
+end)
+
+-- Auto-focus Garage UI if player switches to Gamepad while in Garage
+InputResponsive.OnChanged(function(st)
+	if st.InputMode == "Gamepad" and mode == "GARAGE" and not (dialogueUi and dialogueUi.IsVisible()) then
+		if not GuiService.SelectedObject then
+			task.defer(function()
+				if mode == "GARAGE" then
+					garageUi.FocusDefault()
+				end
+			end)
+		end
+	elseif st.InputMode ~= "Gamepad" then
+		InputResponsive.StopHaptics()
 	end
 end)
 
@@ -933,9 +1137,10 @@ RunService.RenderStepped:Connect(function(dt)
 		0
 	)
 
+	local layoutSt = InputResponsive.GetState()
+
 	if mode == "GARAGE" then
 		TrackBuilder.UpdateWeather(GARAGE_X, false)
-		camera.FieldOfView = 34
 		-- Subtle idle engine hum vibration in Garage Bay
 		if playerRig then
 			local idleBob = math.sin(os.clock() * 22) * 0.08
@@ -944,8 +1149,23 @@ RunService.RenderStepped:Connect(function(dt)
 		end
 		SoundController.UpdatePlayerEngine(stats.IdleRPM, stats.IdleRPM, stats.Redline, 0, "GARAGE", false, 0, false, clampedDt)
 		SoundController.UpdateAIEngine(false, 0, 999, clampedDt)
-		local targetPos = Vector3.new(GARAGE_X + 3.5, 6.2, 38)
-		local targetLook = Vector3.new(GARAGE_X + 3.5, 3.4, GARAGE_Z - 1.5)
+
+		local targetPos: Vector3
+		local targetLook: Vector3
+		if layoutSt.IsPortrait then
+			camera.FieldOfView = 42
+			local yShift = if garageUi.IsPanelOpen() then 0.6 else 2.6
+			targetPos = Vector3.new(GARAGE_X + 1.8, 5.4, 46)
+			targetLook = Vector3.new(GARAGE_X + 1.8, yShift, GARAGE_Z - 1.5)
+		elseif layoutSt.IsCompact and garageUi.IsPanelOpen() then
+			camera.FieldOfView = 35
+			targetPos = Vector3.new(GARAGE_X + 7.2, 6.0, 40)
+			targetLook = Vector3.new(GARAGE_X + 7.2, 3.2, GARAGE_Z - 1.5)
+		else
+			camera.FieldOfView = 34
+			targetPos = Vector3.new(GARAGE_X + 3.5, 6.2, 38)
+			targetLook = Vector3.new(GARAGE_X + 3.5, 3.4, GARAGE_Z - 1.5)
+		end
 		camPos = camPos:Lerp(targetPos, math.min(1, clampedDt * 6))
 		camLook = camLook:Lerp(targetLook, math.min(1, clampedDt * 6))
 		camera.CFrame = CFrame.lookAt(camPos, camLook)
@@ -954,7 +1174,7 @@ RunService.RenderStepped:Connect(function(dt)
 
 	if mode == "DYNO" then
 		TrackBuilder.UpdateWeather(GARAGE_X, false)
-		camera.FieldOfView = 34
+		camera.FieldOfView = if layoutSt.IsPortrait then 42 else 34
 		dynoTimer += clampedDt
 		local pullDur = 3.2
 		if dynoTimer < pullDur then
@@ -1007,7 +1227,8 @@ RunService.RenderStepped:Connect(function(dt)
 			mode = "GARAGE"
 		end
 
-		local targetPos = Vector3.new(GARAGE_X + 1.5, 5.8, 34)
+		local dynoZ = if layoutSt.IsPortrait then 44 else 34
+		local targetPos = Vector3.new(GARAGE_X + 1.5, 5.8, dynoZ)
 		local targetLook = Vector3.new(GARAGE_X + 1.5, 3.2, GARAGE_Z - 1)
 		camPos = camPos:Lerp(targetPos, math.min(1, clampedDt * 6))
 		camLook = camLook:Lerp(targetLook, math.min(1, clampedDt * 6))
@@ -1015,9 +1236,9 @@ RunService.RenderStepped:Connect(function(dt)
 		return
 	end
 
-	-- DRAG RACING MODES (STAGING, RACING, FINISHED)
-	local throttle = if (keyGas or uiGas) then 1 else 0
-	local nosHeld = (keyNos or uiNos)
+	-- DRAG RACING MODES (BURNOUT, STAGING, RACING, FINISHED)
+	local throttle = math.clamp(math.max(if (keyGas or uiGas) then 1 else 0, padGas), 0, 1)
+	local nosHeld = (keyNos or uiNos or padNosL2 or padNosBtn)
 	local sim = raceSession.Sim
 
 	if raceSession.BackfireTimer > 0 then
@@ -1052,6 +1273,7 @@ RunService.RenderStepped:Connect(function(dt)
 		raceHud.UpdateBurnout(sim.TireTemp, timeLeft)
 		SoundController.UpdatePlayerEngine(sim.RPM, stats.IdleRPM, stats.Redline, throttle, "BURNOUT", sim.RevLimiterHit, burnoutSpin, false, clampedDt)
 		SoundController.UpdateAIEngine(true, 12, 17, clampedDt)
+		InputResponsive.SetContinuousRumble(burnoutSpin * 0.28, burnoutSpin * 0.35)
 
 		if timeLeft <= 0 then
 			stageFromBurnout()
@@ -1102,9 +1324,13 @@ RunService.RenderStepped:Connect(function(dt)
 				raceSession.ReactionTime = 0.045
 				camShake = 0.55
 				SoundController.PlayLaunch()
+				InputResponsive.PulseHaptic(0.65, 0.35, 0.16)
 				raceHud.ShowCallout("GO! GO! GO!", Color3.fromRGB(70, 255, 130))
 			else
-				raceHud.ShowCallout("GREEN! TAP [E] / SHIFT+ NOW!", Color3.fromRGB(70, 255, 130))
+				local goHint = if layoutSt.InputMode == "Touch"
+					then "GREEN! TAP SHIFT+ NOW!"
+					else string.format("GREEN! TAP [%s] / SHIFT+ NOW!", InputResponsive.GetGlyph("SHIFT_UP", layoutSt))
+				raceHud.ShowCallout(goHint, Color3.fromRGB(70, 255, 130))
 			end
 		end
 
@@ -1116,6 +1342,7 @@ RunService.RenderStepped:Connect(function(dt)
 
 		SoundController.UpdatePlayerEngine(sim.RPM, stats.IdleRPM, stats.Redline, throttle, "STAGING", sim.RevLimiterHit, 0, false, clampedDt)
 		SoundController.UpdateAIEngine(true, 18, 0, clampedDt)
+		InputResponsive.SetContinuousRumble(if sim.RevLimiterHit then 0.22 else throttle * 0.08, if sim.RevLimiterHit then 0.25 else 0)
 	elseif mode == "RACING" then
 		raceSession.ElapsedTime += clampedDt
 
@@ -1223,6 +1450,9 @@ RunService.RenderStepped:Connect(function(dt)
 
 		SoundController.UpdatePlayerEngine(sim.RPM, stats.IdleRPM, stats.Redline, throttle, "RACING", sim.RevLimiterHit, sim.Wheelspin, sim.NosActive, clampedDt)
 		SoundController.UpdateAIEngine(true, aiSpeed, sim.DistanceFt - aiDist, clampedDt)
+		local rumbleL = math.clamp(sim.Wheelspin * 0.45 + (if sim.NosActive then 0.20 else 0), 0, 0.8)
+		local rumbleS = math.clamp((if sim.NosActive then 0.42 else 0) + (if sim.RevLimiterHit then 0.28 else 0) + sim.Wheelspin * 0.2, 0, 0.85)
+		InputResponsive.SetContinuousRumble(rumbleL, rumbleS)
 	elseif mode == "FINISHED" then
 		-- Coast to a smooth brake stop past the finish line
 		sim.SpeedFtSec = math.max(0, sim.SpeedFtSec - 95 * clampedDt)
@@ -1262,12 +1492,13 @@ RunService.RenderStepped:Connect(function(dt)
 		NosDuration = stats.NosDuration,
 	})
 
-	-- Smooth 2.5D Side-Scrolling Camera with speed lookahead!
-	camera.FieldOfView = 28
+	-- Smooth 2.5D Side-Scrolling Camera with speed lookahead & portrait-phone framing!
+	camera.FieldOfView = if layoutSt.IsPortrait then 42 else 28
 	local speedLookAhead = math.clamp(sim.SpeedFtSec * 0.085, 0, 18)
 	local baseX = if mode == "BURNOUT" then BURNOUT_X else sim.DistanceFt
-	local camX = baseX + 7 + speedLookAhead
-	local targetCamPos = Vector3.new(camX, 23.5, 56 + speedLookAhead * 0.25)
+	local camX = baseX + (if layoutSt.IsPortrait then 4 else 7) + speedLookAhead
+	local camZ = (if layoutSt.IsPortrait then 66 else 56) + speedLookAhead * 0.25
+	local targetCamPos = Vector3.new(camX, 23.5, camZ)
 	local targetCamLook = Vector3.new(camX + 2, 0.4, 1.2)
 	camPos = camPos:Lerp(targetCamPos, math.min(1, clampedDt * 12))
 	camLook = camLook:Lerp(targetCamLook, math.min(1, clampedDt * 12))

@@ -1,6 +1,10 @@
 --!strict
 -- RaceHUD.luau
--- Pixel Car Racer inspired racing HUD, Christmas tree lights, RPM shift bar, controls, and time slip.
+-- Pixel Car Racer inspired racing HUD, Christmas tree lights, RPM shift bar,
+-- multi-touch ergonomic controls, gamepad prompts, and responsive time slip.
+
+local GuiService = game:GetService("GuiService")
+local InputResponsive = require(script.Parent:WaitForChild("InputResponsive"))
 
 local RaceHUD = {}
 
@@ -10,6 +14,7 @@ export type RaceHUDCallbacks = {
 	OnShiftDown: () -> (),
 	OnNosChanged: (pressed: boolean) -> (),
 	OnStageFromBurnout: (() -> ())?,
+	OnToggleMute: (() -> boolean)?,
 	OnRaceAgain: () -> (),
 	OnReturnGarage: () -> (),
 }
@@ -35,22 +40,30 @@ function RaceHUD.Create(playerGui: PlayerGui, callbacks: RaceHUDCallbacks)
 	gui.Enabled = false
 	gui.Parent = playerGui
 
+	local safeRoot = InputResponsive.CreateSafeRoot(gui)
+
+	local isAutoCurrent = false
+	local inBurnoutCurrent = false
+	local lastPrimaryButtonText = "RACE AGAIN"
+
 	-----------------------------------------------------------------
-	-- TOP PROGRESS BAR & RACE TIMER
+	-- TOP PROGRESS BAR, MUTE & EXIT BUTTONS
 	-----------------------------------------------------------------
 	local topBar = Instance.new("Frame")
 	topBar.Name = "TopBar"
+	topBar.AnchorPoint = Vector2.new(0.5, 0)
 	topBar.Size = UDim2.new(0, 560, 0, 68)
-	topBar.Position = UDim2.new(0.5, -280, 0, 18)
+	topBar.Position = UDim2.new(0.5, 0, 0, 0)
 	topBar.BackgroundColor3 = Color3.fromRGB(16, 19, 28)
 	topBar.BackgroundTransparency = 0.12
-	topBar.Parent = gui
+	topBar.Parent = safeRoot
 	corner(topBar, 10)
 	stroke(topBar, Color3.fromRGB(58, 68, 92), 2)
 
 	local timerLbl = Instance.new("TextLabel")
-	timerLbl.Size = UDim2.new(0, 160, 0, 26)
-	timerLbl.Position = UDim2.new(0.5, -80, 0, 4)
+	timerLbl.AnchorPoint = Vector2.new(0.5, 0)
+	timerLbl.Size = UDim2.new(0.32, 0, 0, 26)
+	timerLbl.Position = UDim2.new(0.5, 0, 0, 3)
 	timerLbl.BackgroundTransparency = 1
 	timerLbl.Font = Enum.Font.Code
 	timerLbl.Text = "0.000s"
@@ -59,30 +72,33 @@ function RaceHUD.Create(playerGui: PlayerGui, callbacks: RaceHUDCallbacks)
 	timerLbl.Parent = topBar
 
 	local distLbl = Instance.new("TextLabel")
-	distLbl.Size = UDim2.new(0, 210, 0, 22)
-	distLbl.Position = UDim2.new(0, 14, 0, 6)
+	distLbl.Size = UDim2.new(0.36, -12, 0, 22)
+	distLbl.Position = UDim2.new(0, 10, 0, 5)
 	distLbl.BackgroundTransparency = 1
 	distLbl.Font = Enum.Font.GothamBold
 	distLbl.TextXAlignment = Enum.TextXAlignment.Left
+	distLbl.TextTruncate = Enum.TextTruncate.AtEnd
 	distLbl.Text = "ALPINE HWY • 1/4 MILE"
 	distLbl.TextColor3 = Color3.fromRGB(145, 195, 255)
 	distLbl.TextSize = 13
 	distLbl.Parent = topBar
 
 	local transLbl = Instance.new("TextLabel")
-	transLbl.Size = UDim2.new(0, 140, 0, 22)
-	transLbl.Position = UDim2.new(1, -154, 0, 6)
+	transLbl.AnchorPoint = Vector2.new(1, 0)
+	transLbl.Size = UDim2.new(0.34, -12, 0, 22)
+	transLbl.Position = UDim2.new(1, -10, 0, 5)
 	transLbl.BackgroundTransparency = 1
 	transLbl.Font = Enum.Font.GothamBold
 	transLbl.TextXAlignment = Enum.TextXAlignment.Right
+	transLbl.TextTruncate = Enum.TextTruncate.AtEnd
 	transLbl.Text = "MANUAL"
 	transLbl.TextColor3 = Color3.fromRGB(185, 195, 215)
 	transLbl.TextSize = 13
 	transLbl.Parent = topBar
 
 	local trackBg = Instance.new("Frame")
-	trackBg.Size = UDim2.new(1, -28, 0, 18)
-	trackBg.Position = UDim2.new(0, 14, 0, 38)
+	trackBg.Size = UDim2.new(1, -24, 0, 18)
+	trackBg.Position = UDim2.new(0, 12, 1, -24)
 	trackBg.BackgroundColor3 = Color3.fromRGB(32, 37, 52)
 	trackBg.Parent = topBar
 	corner(trackBg, 5)
@@ -101,19 +117,44 @@ function RaceHUD.Create(playerGui: PlayerGui, callbacks: RaceHUDCallbacks)
 	playerMarker.Parent = trackBg
 	corner(playerMarker, 3)
 
+	-- Mute Audio button (Top Left)
+	local muteBtn = Instance.new("TextButton")
+	muteBtn.Name = "MuteBtn"
+	muteBtn.Size = UDim2.fromOffset(44, 36)
+	muteBtn.Position = UDim2.fromOffset(0, 4)
+	muteBtn.BackgroundColor3 = Color3.fromRGB(34, 40, 56)
+	muteBtn.Font = Enum.Font.GothamBlack
+	muteBtn.Text = "SFX"
+	muteBtn.TextColor3 = Color3.fromRGB(130, 240, 165)
+	muteBtn.TextSize = 11
+	muteBtn.Selectable = false
+	muteBtn.Parent = safeRoot
+	corner(muteBtn, 8)
+	stroke(muteBtn, Color3.fromRGB(78, 92, 120), 1.5)
+	muteBtn.Activated:Connect(function()
+		if callbacks.OnToggleMute then
+			local muted = callbacks.OnToggleMute()
+			muteBtn.Text = if muted then "MUTE" else "SFX"
+			muteBtn.TextColor3 = if muted then Color3.fromRGB(255, 105, 115) else Color3.fromRGB(130, 240, 165)
+		end
+	end)
+
 	-- Exit to Garage button (Top Right)
 	local exitBtn = Instance.new("TextButton")
-	exitBtn.Size = UDim2.new(0, 130, 0, 38)
-	exitBtn.Position = UDim2.new(1, -148, 0, 22)
+	exitBtn.Name = "ExitBtn"
+	exitBtn.AnchorPoint = Vector2.new(1, 0)
+	exitBtn.Size = UDim2.fromOffset(130, 38)
+	exitBtn.Position = UDim2.new(1, 0, 0, 4)
 	exitBtn.BackgroundColor3 = Color3.fromRGB(40, 44, 58)
 	exitBtn.Font = Enum.Font.GothamBold
 	exitBtn.Text = "BACK TO GARAGE"
 	exitBtn.TextColor3 = Color3.fromRGB(230, 235, 245)
 	exitBtn.TextSize = 12
-	exitBtn.Parent = gui
+	exitBtn.Selectable = false
+	exitBtn.Parent = safeRoot
 	corner(exitBtn, 8)
 	stroke(exitBtn, Color3.fromRGB(90, 100, 125), 1.5)
-	exitBtn.MouseButton1Click:Connect(function()
+	exitBtn.Activated:Connect(function()
 		callbacks.OnReturnGarage()
 	end)
 
@@ -122,16 +163,18 @@ function RaceHUD.Create(playerGui: PlayerGui, callbacks: RaceHUDCallbacks)
 	-----------------------------------------------------------------
 	local objectiveLbl = Instance.new("TextLabel")
 	objectiveLbl.Name = "ObjectivePill"
+	objectiveLbl.AnchorPoint = Vector2.new(0.5, 0)
 	objectiveLbl.Size = UDim2.new(0, 460, 0, 26)
-	objectiveLbl.Position = UDim2.new(0.5, -230, 0, 92)
+	objectiveLbl.Position = UDim2.new(0.5, 0, 0, 74)
 	objectiveLbl.BackgroundColor3 = Color3.fromRGB(22, 30, 48)
 	objectiveLbl.BackgroundTransparency = 0.08
 	objectiveLbl.Font = Enum.Font.GothamBlack
 	objectiveLbl.Text = ""
+	objectiveLbl.TextTruncate = Enum.TextTruncate.AtEnd
 	objectiveLbl.TextColor3 = Color3.fromRGB(255, 225, 90)
 	objectiveLbl.TextSize = 13
 	objectiveLbl.Visible = false
-	objectiveLbl.Parent = gui
+	objectiveLbl.Parent = safeRoot
 	corner(objectiveLbl, 7)
 	stroke(objectiveLbl, Color3.fromRGB(255, 195, 65), 1.5)
 
@@ -140,18 +183,22 @@ function RaceHUD.Create(playerGui: PlayerGui, callbacks: RaceHUDCallbacks)
 	-----------------------------------------------------------------
 	local burnoutFrame = Instance.new("Frame")
 	burnoutFrame.Name = "BurnoutBox"
+	burnoutFrame.AnchorPoint = Vector2.new(0.5, 0)
 	burnoutFrame.Size = UDim2.new(0, 390, 0, 128)
-	burnoutFrame.Position = UDim2.new(0.5, -195, 0, 124)
+	burnoutFrame.Position = UDim2.new(0.5, 0, 0, 104)
 	burnoutFrame.BackgroundColor3 = Color3.fromRGB(16, 20, 30)
 	burnoutFrame.BackgroundTransparency = 0.08
 	burnoutFrame.Visible = false
-	burnoutFrame.Parent = gui
+	burnoutFrame.Parent = safeRoot
 	corner(burnoutFrame, 12)
 	stroke(burnoutFrame, Color3.fromRGB(255, 165, 45), 2)
 
+	local burnoutScale = Instance.new("UIScale")
+	burnoutScale.Parent = burnoutFrame
+
 	local burnoutTitle = Instance.new("TextLabel")
-	burnoutTitle.Size = UDim2.new(1, -24, 0, 22)
-	burnoutTitle.Position = UDim2.new(0, 12, 0, 8)
+	burnoutTitle.Size = UDim2.new(1, -20, 0, 22)
+	burnoutTitle.Position = UDim2.new(0, 10, 0, 8)
 	burnoutTitle.BackgroundTransparency = 1
 	burnoutTitle.Font = Enum.Font.GothamBlack
 	burnoutTitle.Text = "BURNOUT BOX — HOLD [W] TO HEAT TIRES"
@@ -184,8 +231,8 @@ function RaceHUD.Create(playerGui: PlayerGui, callbacks: RaceHUDCallbacks)
 	corner(tempFill, 6)
 
 	local tempLbl = Instance.new("TextLabel")
-	tempLbl.Size = UDim2.new(1, -24, 0, 20)
-	tempLbl.Position = UDim2.new(0, 12, 0, 62)
+	tempLbl.Size = UDim2.new(1, -20, 0, 20)
+	tempLbl.Position = UDim2.new(0, 10, 0, 62)
 	tempLbl.BackgroundTransparency = 1
 	tempLbl.Font = Enum.Font.Code
 	tempLbl.Text = "TIRE TEMP: 22% (COLD)  |  AUTO-STAGE: 5.0s"
@@ -194,16 +241,17 @@ function RaceHUD.Create(playerGui: PlayerGui, callbacks: RaceHUDCallbacks)
 	tempLbl.Parent = burnoutFrame
 
 	local stageNowBtn = Instance.new("TextButton")
-	stageNowBtn.Size = UDim2.new(0, 210, 0, 32)
-	stageNowBtn.Position = UDim2.new(0.5, -105, 1, -40)
+	stageNowBtn.Size = UDim2.new(0, 220, 0, 34)
+	stageNowBtn.Position = UDim2.new(0.5, -110, 1, -41)
 	stageNowBtn.BackgroundColor3 = Color3.fromRGB(45, 175, 95)
 	stageNowBtn.Font = Enum.Font.GothamBlack
 	stageNowBtn.Text = "ROLL TO STAGE [E]"
 	stageNowBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 	stageNowBtn.TextSize = 14
+	stageNowBtn.Selectable = false
 	stageNowBtn.Parent = burnoutFrame
 	corner(stageNowBtn, 8)
-	stageNowBtn.MouseButton1Click:Connect(function()
+	InputResponsive.BindInstantTapButton(stageNowBtn, function()
 		if callbacks.OnStageFromBurnout then
 			callbacks.OnStageFromBurnout()
 		end
@@ -214,12 +262,16 @@ function RaceHUD.Create(playerGui: PlayerGui, callbacks: RaceHUDCallbacks)
 	-----------------------------------------------------------------
 	local treeFrame = Instance.new("Frame")
 	treeFrame.Name = "ChristmasTree"
+	treeFrame.AnchorPoint = Vector2.new(0.5, 0)
 	treeFrame.Size = UDim2.new(0, 92, 0, 220)
-	treeFrame.Position = UDim2.new(0.5, -46, 0, 124)
+	treeFrame.Position = UDim2.new(0.5, 0, 0, 104)
 	treeFrame.BackgroundColor3 = Color3.fromRGB(20, 22, 28)
-	treeFrame.Parent = gui
+	treeFrame.Parent = safeRoot
 	corner(treeFrame, 12)
 	stroke(treeFrame, Color3.fromRGB(75, 82, 98), 2)
+
+	local treeScale = Instance.new("UIScale")
+	treeScale.Parent = treeFrame
 
 	local bulbDefs = {
 		{ Name = "Amber1", Y = 14, Off = Color3.fromRGB(58, 45, 18), On = Color3.fromRGB(255, 195, 35) },
@@ -246,28 +298,37 @@ function RaceHUD.Create(playerGui: PlayerGui, callbacks: RaceHUDCallbacks)
 	-----------------------------------------------------------------
 	local calloutLbl = Instance.new("TextLabel")
 	calloutLbl.Name = "Callout"
-	calloutLbl.Size = UDim2.new(0, 620, 0, 44)
-	calloutLbl.Position = UDim2.new(0.5, -310, 0.44, 0)
+	calloutLbl.AnchorPoint = Vector2.new(0.5, 0.5)
+	calloutLbl.Size = UDim2.new(0, 600, 0, 40)
+	calloutLbl.Position = UDim2.new(0.5, 0, 0.44, 0)
 	calloutLbl.BackgroundTransparency = 1
 	calloutLbl.Font = Enum.Font.GothamBlack
 	calloutLbl.Text = ""
+	calloutLbl.TextScaled = true
 	calloutLbl.TextColor3 = Color3.fromRGB(255, 245, 130)
 	calloutLbl.TextStrokeTransparency = 0.2
-	calloutLbl.TextSize = 26
-	calloutLbl.Parent = gui
+	calloutLbl.Parent = safeRoot
+	local calloutMaxTxt = Instance.new("UITextSizeConstraint")
+	calloutMaxTxt.MinTextSize = 12
+	calloutMaxTxt.MaxTextSize = 26
+	calloutMaxTxt.Parent = calloutLbl
 
 	-----------------------------------------------------------------
 	-- BOTTOM DASHBOARD CLUSTER (TACHOMETER, GEAR, MPH, PSI, NOS)
 	-----------------------------------------------------------------
 	local dash = Instance.new("Frame")
 	dash.Name = "Dashboard"
+	dash.AnchorPoint = Vector2.new(0.5, 1)
 	dash.Size = UDim2.new(0, 450, 0, 146)
-	dash.Position = UDim2.new(0.5, -225, 1, -162)
+	dash.Position = UDim2.new(0.5, 0, 1, -4)
 	dash.BackgroundColor3 = Color3.fromRGB(14, 17, 25)
 	dash.BackgroundTransparency = 0.08
-	dash.Parent = gui
+	dash.Parent = safeRoot
 	corner(dash, 14)
 	stroke(dash, Color3.fromRGB(65, 76, 102), 2)
+
+	local dashScale = Instance.new("UIScale")
+	dashScale.Parent = dash
 
 	-- 24 LED RPM Segments
 	local rpmSegments: { Frame } = {}
@@ -398,55 +459,57 @@ function RaceHUD.Create(playerGui: PlayerGui, callbacks: RaceHUDCallbacks)
 	corner(nosFill, 4)
 
 	-----------------------------------------------------------------
-	-- ON-SCREEN TOUCH / MOUSE PEDALS & SHIFTERS
+	-- ERGONOMIC TWO-THUMB MULTI-TOUCH PEDALS & SHIFTERS
+	-- Left thumb: SHIFT +, SHIFT -, NOS  |  Right thumb: BIG GAS PEDAL
 	-----------------------------------------------------------------
-	local function makeActionBtn(name: string, text: string, size: UDim2, pos: UDim2, bg: Color3): TextButton
+	local function makeActionBtn(name: string, text: string, bg: Color3): TextButton
 		local btn = Instance.new("TextButton")
 		btn.Name = name
-		btn.Size = size
-		btn.Position = pos
 		btn.BackgroundColor3 = bg
 		btn.Font = Enum.Font.GothamBlack
 		btn.Text = text
 		btn.TextColor3 = Color3.fromRGB(255, 255, 255)
-		btn.TextSize = 16
+		btn.TextScaled = true
 		btn.AutoButtonColor = true
-		btn.Parent = gui
+		btn.Selectable = false
+		btn.Parent = safeRoot
 		corner(btn, 12)
 		stroke(btn, Color3.fromRGB(255, 255, 255), 1.5)
+		local pad = Instance.new("UIPadding")
+		pad.PaddingLeft = UDim.new(0, 6)
+		pad.PaddingRight = UDim.new(0, 6)
+		pad.PaddingTop = UDim.new(0, 6)
+		pad.PaddingBottom = UDim.new(0, 6)
+		pad.Parent = btn
+		local tc = Instance.new("UITextSizeConstraint")
+		tc.MinTextSize = 10
+		tc.MaxTextSize = 17
+		tc.Parent = btn
 		return btn
 	end
 
-	local shiftDownBtn = makeActionBtn("ShiftDown", "SHIFT -\n[Q]", UDim2.new(0, 108, 0, 64), UDim2.new(0, 24, 1, -86), Color3.fromRGB(54, 62, 82))
-	shiftDownBtn.MouseButton1Click:Connect(function()
+	local shiftUpBtn = makeActionBtn("ShiftUp", "SHIFT +\n[E]", Color3.fromRGB(225, 145, 30))
+	shiftUpBtn.AnchorPoint = Vector2.new(0, 1)
+	InputResponsive.BindInstantTapButton(shiftUpBtn, function()
+		callbacks.OnShiftUp()
+	end)
+
+	local shiftDownBtn = makeActionBtn("ShiftDown", "SHIFT -\n[Q]", Color3.fromRGB(54, 62, 82))
+	shiftDownBtn.AnchorPoint = Vector2.new(0, 1)
+	InputResponsive.BindInstantTapButton(shiftDownBtn, function()
 		callbacks.OnShiftDown()
 	end)
 
-	local nosBtn = makeActionBtn("NosBtn", "NOS\n[F / SPACE]", UDim2.new(0, 108, 0, 64), UDim2.new(0, 24, 1, -162), Color3.fromRGB(45, 95, 235))
-	nosBtn.MouseButton1Down:Connect(function()
-		callbacks.OnNosChanged(true)
-	end)
-	nosBtn.MouseButton1Up:Connect(function()
-		callbacks.OnNosChanged(false)
-	end)
-	nosBtn.MouseLeave:Connect(function()
-		callbacks.OnNosChanged(false)
+	local nosBtn = makeActionBtn("NosBtn", "NOS\n[F]", Color3.fromRGB(45, 95, 235))
+	nosBtn.AnchorPoint = Vector2.new(0, 1)
+	local clearNosHold = InputResponsive.BindHoldButton(nosBtn, function(pressed)
+		callbacks.OnNosChanged(pressed)
 	end)
 
-	local gasBtn = makeActionBtn("GasPedal", "GAS\n[HOLD W]", UDim2.new(0, 118, 0, 140), UDim2.new(1, -142, 1, -162), Color3.fromRGB(35, 165, 85))
-	gasBtn.MouseButton1Down:Connect(function()
-		callbacks.OnGasChanged(true)
-	end)
-	gasBtn.MouseButton1Up:Connect(function()
-		callbacks.OnGasChanged(false)
-	end)
-	gasBtn.MouseLeave:Connect(function()
-		callbacks.OnGasChanged(false)
-	end)
-
-	local shiftUpBtn = makeActionBtn("ShiftUp", "SHIFT +\n[E]", UDim2.new(0, 108, 0, 82), UDim2.new(1, -264, 1, -104), Color3.fromRGB(225, 145, 30))
-	shiftUpBtn.MouseButton1Click:Connect(function()
-		callbacks.OnShiftUp()
+	local gasBtn = makeActionBtn("GasPedal", "GAS\n[HOLD W]", Color3.fromRGB(35, 165, 85))
+	gasBtn.AnchorPoint = Vector2.new(1, 1)
+	local clearGasHold = InputResponsive.BindHoldButton(gasBtn, function(pressed)
+		callbacks.OnGasChanged(pressed)
 	end)
 
 	-----------------------------------------------------------------
@@ -462,13 +525,17 @@ function RaceHUD.Create(playerGui: PlayerGui, callbacks: RaceHUDCallbacks)
 	resultsBackdrop.Parent = gui
 
 	local slip = Instance.new("Frame")
+	slip.AnchorPoint = Vector2.new(0.5, 0.5)
 	slip.Size = UDim2.new(0, 456, 0, 448)
-	slip.Position = UDim2.new(0.5, -228, 0.5, -224)
+	slip.Position = UDim2.fromScale(0.5, 0.5)
 	slip.BackgroundColor3 = Color3.fromRGB(18, 22, 32)
 	slip.ZIndex = 21
 	slip.Parent = resultsBackdrop
 	corner(slip, 14)
 	stroke(slip, Color3.fromRGB(85, 100, 135), 2.5)
+
+	local slipScale = Instance.new("UIScale")
+	slipScale.Parent = slip
 
 	local resultBanner = Instance.new("TextLabel")
 	resultBanner.Size = UDim2.new(1, -24, 0, 52)
@@ -514,36 +581,272 @@ function RaceHUD.Create(playerGui: PlayerGui, callbacks: RaceHUDCallbacks)
 	pad.Parent = slipText
 
 	local raceAgainBtn = Instance.new("TextButton")
-	raceAgainBtn.Size = UDim2.new(0, 188, 0, 50)
+	raceAgainBtn.Name = "RaceAgainBtn"
+	raceAgainBtn.Size = UDim2.new(0, 194, 0, 50)
 	raceAgainBtn.Position = UDim2.new(0, 24, 1, -72)
 	raceAgainBtn.BackgroundColor3 = Color3.fromRGB(45, 180, 95)
 	raceAgainBtn.Font = Enum.Font.GothamBlack
 	raceAgainBtn.Text = "RACE AGAIN"
 	raceAgainBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-	raceAgainBtn.TextSize = 18
+	raceAgainBtn.TextSize = 17
+	raceAgainBtn.Selectable = true
 	raceAgainBtn.ZIndex = 22
 	raceAgainBtn.Parent = slip
 	corner(raceAgainBtn, 10)
-	raceAgainBtn.MouseButton1Click:Connect(function()
+	raceAgainBtn.Activated:Connect(function()
 		resultsBackdrop.Visible = false
+		if GuiService.SelectedObject == raceAgainBtn or GuiService.SelectedObject == toGarageBtn then
+			GuiService.SelectedObject = nil
+		end
 		callbacks.OnRaceAgain()
 	end)
 
 	local toGarageBtn = Instance.new("TextButton")
-	toGarageBtn.Size = UDim2.new(0, 188, 0, 50)
-	toGarageBtn.Position = UDim2.new(1, -212, 1, -72)
+	toGarageBtn.Name = "ToGarageBtn"
+	toGarageBtn.Size = UDim2.new(0, 194, 0, 50)
+	toGarageBtn.Position = UDim2.new(1, -218, 1, -72)
 	toGarageBtn.BackgroundColor3 = Color3.fromRGB(58, 68, 92)
 	toGarageBtn.Font = Enum.Font.GothamBlack
 	toGarageBtn.Text = "GARAGE"
 	toGarageBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-	toGarageBtn.TextSize = 18
+	toGarageBtn.TextSize = 17
+	toGarageBtn.Selectable = true
 	toGarageBtn.ZIndex = 22
 	toGarageBtn.Parent = slip
 	corner(toGarageBtn, 10)
-	toGarageBtn.MouseButton1Click:Connect(function()
+	toGarageBtn.Activated:Connect(function()
 		resultsBackdrop.Visible = false
+		if GuiService.SelectedObject == raceAgainBtn or GuiService.SelectedObject == toGarageBtn then
+			GuiService.SelectedObject = nil
+		end
 		callbacks.OnReturnGarage()
 	end)
+
+	-----------------------------------------------------------------
+	-- DYNAMIC INPUT PROMPTS & RESPONSIVE LAYOUT ENGINE
+	-----------------------------------------------------------------
+	local function refreshInputLabels(st: InputResponsive.LayoutState)
+		local gGas = InputResponsive.GetGlyph("GAS", st)
+		local gUp = InputResponsive.GetGlyph("SHIFT_UP", st)
+		local gDn = InputResponsive.GetGlyph("SHIFT_DOWN", st)
+		local gNos = InputResponsive.GetGlyph("NOS", st)
+		local gStage = InputResponsive.GetGlyph("STAGE", st)
+		local gOk = InputResponsive.GetGlyph("CONFIRM", st)
+		local gBack = InputResponsive.GetGlyph("BACK", st)
+
+		if st.InputMode == "Touch" then
+			gasBtn.Text = "GAS\nHOLD"
+			shiftUpBtn.Text = if inBurnoutCurrent then "STAGE!" else "SHIFT +"
+			shiftDownBtn.Text = "SHIFT -"
+			nosBtn.Text = "NOS"
+			burnoutTitle.Text = "BURNOUT BOX — HOLD GAS TO HEAT TIRES"
+			stageNowBtn.Text = "ROLL TO STAGE"
+			transLbl.Text = if isAutoCurrent then "AUTO" else "MANUAL"
+		elseif st.InputMode == "Gamepad" then
+			gasBtn.Text = string.format("GAS\n[%s]", gGas)
+			shiftUpBtn.Text = if inBurnoutCurrent
+				then string.format("STAGE\n[%s]", gStage)
+				else string.format("SHIFT +\n[%s]", gUp)
+			shiftDownBtn.Text = string.format("SHIFT -\n[%s]", gDn)
+			nosBtn.Text = string.format("NOS\n[%s]", gNos)
+			burnoutTitle.Text = string.format("BURNOUT BOX — HOLD [%s] TO HEAT TIRES", gGas)
+			stageNowBtn.Text = string.format("ROLL TO STAGE [%s]", gStage)
+			transLbl.Text = if isAutoCurrent then "AUTO" else string.format("MANUAL [%s]", gUp)
+		else
+			gasBtn.Text = "GAS\n[HOLD W]"
+			shiftUpBtn.Text = if inBurnoutCurrent then "STAGE!\n[E]" else "SHIFT +\n[E]"
+			shiftDownBtn.Text = "SHIFT -\n[Q]"
+			nosBtn.Text = "NOS\n[F / SPACE]"
+			burnoutTitle.Text = "BURNOUT BOX — HOLD [W] TO HEAT TIRES"
+			stageNowBtn.Text = "ROLL TO STAGE [E]"
+			transLbl.Text = if isAutoCurrent then "AUTO TRANS" else "MANUAL [E/Q]"
+		end
+
+		if st.InputMode == "Gamepad" then
+			raceAgainBtn.Text = string.format("%s [%s]", lastPrimaryButtonText, gOk)
+			toGarageBtn.Text = string.format("GARAGE [%s]", gBack)
+			-- Slightly translucent prompt badges when playing on controller
+			gasBtn.BackgroundTransparency = 0.25
+			shiftUpBtn.BackgroundTransparency = 0.25
+			shiftDownBtn.BackgroundTransparency = 0.28
+			nosBtn.BackgroundTransparency = 0.25
+		else
+			raceAgainBtn.Text = lastPrimaryButtonText
+			toGarageBtn.Text = "GARAGE"
+			gasBtn.BackgroundTransparency = 0
+			shiftUpBtn.BackgroundTransparency = 0
+			shiftDownBtn.BackgroundTransparency = 0
+			nosBtn.BackgroundTransparency = 0
+		end
+	end
+
+	local function applyLayout(st: InputResponsive.LayoutState)
+		local sw = st.SafeSize.X
+		local sh = st.SafeSize.Y
+		local topUsedH = 74
+		local bottomUsedH = 152
+
+		-- 1. TOP BAR + MUTE + EXIT
+		if st.IsPortrait or sw < 520 then
+			muteBtn.Size = UDim2.fromOffset(48, 32)
+			muteBtn.Position = UDim2.fromOffset(0, 0)
+
+			exitBtn.Size = UDim2.fromOffset(92, 32)
+			exitBtn.Position = UDim2.new(1, 0, 0, 0)
+			exitBtn.Text = "GARAGE"
+			exitBtn.TextSize = 11
+
+			topBar.Size = UDim2.fromOffset(sw, 54)
+			topBar.Position = UDim2.new(0.5, 0, 0, 36)
+			timerLbl.TextSize = 18
+			distLbl.TextSize = 11
+			transLbl.TextSize = 11
+			trackBg.Size = UDim2.new(1, -18, 0, 16)
+			trackBg.Position = UDim2.new(0, 9, 1, -21)
+			topUsedH = 94
+		elseif st.IsCompact then
+			muteBtn.Size = UDim2.fromOffset(42, 34)
+			muteBtn.Position = UDim2.fromOffset(0, 4)
+
+			exitBtn.Size = UDim2.fromOffset(82, 34)
+			exitBtn.Position = UDim2.new(1, 0, 0, 4)
+			exitBtn.Text = "GARAGE"
+			exitBtn.TextSize = 11
+
+			local tbW = math.clamp(sw - 140, 260, 460)
+			topBar.Size = UDim2.fromOffset(tbW, 52)
+			topBar.Position = UDim2.new(0.5, -16, 0, 0)
+			timerLbl.TextSize = 18
+			distLbl.TextSize = 11
+			transLbl.TextSize = 11
+			trackBg.Size = UDim2.new(1, -18, 0, 15)
+			trackBg.Position = UDim2.new(0, 9, 1, -20)
+			topUsedH = 56
+		else
+			muteBtn.Size = UDim2.fromOffset(48, 38)
+			muteBtn.Position = UDim2.fromOffset(0, 4)
+
+			exitBtn.Size = UDim2.fromOffset(132, 38)
+			exitBtn.Position = UDim2.new(1, 0, 0, 4)
+			exitBtn.Text = "BACK TO GARAGE"
+			exitBtn.TextSize = 12
+
+			local tbW = math.min(560, sw - 290)
+			topBar.Size = UDim2.fromOffset(tbW, 68)
+			topBar.Position = UDim2.new(0.5, 0, 0, 0)
+			timerLbl.TextSize = 22
+			distLbl.TextSize = 13
+			transLbl.TextSize = 13
+			trackBg.Size = UDim2.new(1, -24, 0, 18)
+			trackBg.Position = UDim2.new(0, 12, 1, -24)
+			topUsedH = 74
+		end
+
+		-- 2. OBJECTIVE PILL
+		objectiveLbl.Size = UDim2.fromOffset(math.min(440, sw - 12), if st.IsCompact then 22 else 26)
+		objectiveLbl.Position = UDim2.new(0.5, 0, 0, topUsedH + 2)
+		objectiveLbl.TextSize = if st.IsCompact then 11 else 13
+
+		-- 3. BOTTOM DASHBOARD & ERGONOMIC CONTROLS (ZERO OVERLAP)
+		if st.IsPortrait or sw < 520 then
+			-- Portrait phone: Big thumb controls at very bottom, Dashboard cleanly above them!
+			local ctrlH = 118
+			local gasW = math.clamp(math.floor(sw * 0.31), 98, 132)
+			gasBtn.Size = UDim2.fromOffset(gasW, ctrlH)
+			gasBtn.Position = UDim2.new(1, 0, 1, 0)
+
+			local upW = math.clamp(math.floor(sw * 0.30), 96, 128)
+			local dnW = math.clamp(math.floor(sw * 0.21), 66, 88)
+			shiftUpBtn.Size = UDim2.fromOffset(upW, 68)
+			shiftUpBtn.Position = UDim2.new(0, 0, 1, 0)
+
+			shiftDownBtn.Size = UDim2.fromOffset(dnW, 48)
+			shiftDownBtn.Position = UDim2.new(0, upW + 8, 1, 0)
+
+			nosBtn.Size = UDim2.fromOffset(upW, 44)
+			nosBtn.Position = UDim2.new(0, 0, 1, -74)
+
+			local dScale = math.clamp((sw - 4) / 450, 0.58, 0.96)
+			dashScale.Scale = dScale
+			dash.Position = UDim2.new(0.5, 0, 1, -(ctrlH + 8))
+			bottomUsedH = ctrlH + 8 + math.floor(146 * dScale) + 6
+		elseif st.IsCompact then
+			-- Landscape phone: Left = SHIFT+ / SHIFT- / NOS, Right = GAS, Center = scaled Dash
+			local gasW = math.clamp(math.floor(sw * 0.145), 86, 114)
+			local gasH = math.clamp(math.floor(sh * 0.36), 94, 126)
+			gasBtn.Size = UDim2.fromOffset(gasW, gasH)
+			gasBtn.Position = UDim2.new(1, 0, 1, 0)
+
+			local upW = math.clamp(math.floor(sw * 0.135), 82, 108)
+			local upH = math.clamp(math.floor(sh * 0.20), 54, 72)
+			local dnW = math.clamp(math.floor(sw * 0.088), 52, 70)
+			local dnH = math.clamp(math.floor(sh * 0.14), 40, 50)
+			local nosH = math.clamp(math.floor(sh * 0.14), 38, 50)
+
+			shiftUpBtn.Size = UDim2.fromOffset(upW, upH)
+			shiftUpBtn.Position = UDim2.new(0, 0, 1, 0)
+
+			shiftDownBtn.Size = UDim2.fromOffset(dnW, dnH)
+			shiftDownBtn.Position = UDim2.new(0, upW + 6, 1, 0)
+
+			nosBtn.Size = UDim2.fromOffset(upW, nosH)
+			nosBtn.Position = UDim2.new(0, 0, 1, -(upH + 6))
+
+			local leftFootprint = upW + 6 + dnW
+			local rightFootprint = gasW
+			local availMidW = math.max(180, sw - leftFootprint - rightFootprint - 14)
+			local dScale = math.clamp(math.min(availMidW / 450, (sh * 0.38) / 146), 0.52, 0.92)
+			dashScale.Scale = dScale
+			local midCenterX = leftFootprint + 7 + (availMidW * 0.5)
+			dash.Position = UDim2.new(0, math.floor(midCenterX), 1, 0)
+			bottomUsedH = math.max(gasH, math.floor(146 * dScale)) + 6
+		else
+			-- Desktop / Large Tablet
+			gasBtn.Size = UDim2.fromOffset(124, 144)
+			gasBtn.Position = UDim2.new(1, -6, 1, -4)
+
+			shiftUpBtn.Size = UDim2.fromOffset(118, 76)
+			shiftUpBtn.Position = UDim2.new(0, 6, 1, -4)
+
+			shiftDownBtn.Size = UDim2.fromOffset(82, 54)
+			shiftDownBtn.Position = UDim2.new(0, 132, 1, -4)
+
+			nosBtn.Size = UDim2.fromOffset(118, 58)
+			nosBtn.Position = UDim2.new(0, 6, 1, -88)
+
+			dashScale.Scale = 1
+			dash.Position = UDim2.new(0.5, 0, 1, -4)
+			bottomUsedH = 154
+		end
+
+		-- 4. MIDDLE ELEMENTS (BURNOUT BOX, CHRISTMAS TREE, CALLOUT) — GUARANTEED CLEARANCE
+		local objOffset = if objectiveLbl.Visible then (if st.IsCompact then 26 else 32) else 4
+		local midTop = topUsedH + objOffset
+		local midH = math.max(96, sh - midTop - bottomUsedH - 6)
+
+		local bScale = math.clamp(math.min((sw - 16) / 390, (midH - 6) / 128), 0.60, 1.0)
+		burnoutScale.Scale = bScale
+		burnoutFrame.Position = UDim2.new(0.5, 0, 0, midTop + 2)
+
+		local tScale = math.clamp((midH - 6) / 220, 0.52, 1.0)
+		treeScale.Scale = tScale
+		treeFrame.Position = UDim2.new(0.5, 0, 0, midTop + 2)
+
+		calloutLbl.Size = UDim2.fromOffset(math.min(600, sw - 20), if st.IsCompact then 30 else 40)
+		calloutLbl.Position = UDim2.new(0.5, 0, 0, math.floor(midTop + midH * 0.52))
+
+		-- 5. FINISH RESULTS TIME SLIP MODAL
+		local sScale = math.clamp(math.min((sw - 14) / 456, (sh - 14) / 448), 0.56, 1.0)
+		slipScale.Scale = sScale
+		local centerX = st.SafeLeft + st.SafeSize.X * 0.5
+		local centerY = st.SafeTop + st.SafeSize.Y * 0.5
+		slip.Position = UDim2.fromOffset(math.floor(centerX), math.floor(centerY))
+
+		refreshInputLabels(st)
+	end
+
+	applyLayout(InputResponsive.GetState())
+	InputResponsive.OnChanged(applyLayout)
 
 	-----------------------------------------------------------------
 	-- PUBLIC CONTROLLER METHODS
@@ -554,7 +857,23 @@ function RaceHUD.Create(playerGui: PlayerGui, callbacks: RaceHUDCallbacks)
 		gui.Enabled = visible
 		if not visible then
 			resultsBackdrop.Visible = false
+			clearGasHold()
+			clearNosHold()
+			if GuiService.SelectedObject == raceAgainBtn or GuiService.SelectedObject == toGarageBtn then
+				GuiService.SelectedObject = nil
+			end
+		else
+			applyLayout(InputResponsive.GetState())
 		end
+	end
+
+	function hud.SetMutedVisual(muted: boolean)
+		muteBtn.Text = if muted then "MUTE" else "SFX"
+		muteBtn.TextColor3 = if muted then Color3.fromRGB(255, 105, 115) else Color3.fromRGB(130, 240, 165)
+	end
+
+	function hud.IsResultsVisible(): boolean
+		return gui.Enabled and resultsBackdrop.Visible
 	end
 
 	function hud.SetObjective(text: string?, color: Color3?)
@@ -565,26 +884,34 @@ function RaceHUD.Create(playerGui: PlayerGui, callbacks: RaceHUDCallbacks)
 		else
 			objectiveLbl.Visible = false
 		end
+		applyLayout(InputResponsive.GetState())
 	end
 
 	function hud.ConfigureRace(distName: string, isAuto: boolean, hasNos: boolean, trackShortName: string?)
+		isAutoCurrent = isAuto
+		inBurnoutCurrent = false
+		clearGasHold()
+		clearNosHold()
+
 		distLbl.Text = if trackShortName
 			then string.format("%s • %s", string.upper(trackShortName), string.upper(distName))
 			else string.upper(distName)
-		transLbl.Text = if isAuto then "AUTO TRANS" else "MANUAL [E/Q]"
 		nosBtn.Visible = hasNos
 		resultsBackdrop.Visible = false
 		burnoutFrame.Visible = false
 		objectiveLbl.Visible = false
 		treeFrame.Visible = true
 		hud.SetTreeState(0, false, false)
+		applyLayout(InputResponsive.GetState())
 	end
 
 	function hud.SetBurnoutVisible(visible: boolean)
+		inBurnoutCurrent = visible
 		burnoutFrame.Visible = visible
 		if visible then
 			treeFrame.Visible = false
 		end
+		refreshInputLabels(InputResponsive.GetState())
 	end
 
 	function hud.UpdateBurnout(tireTemp: number, timeLeft: number)
@@ -715,6 +1042,8 @@ function RaceHUD.Create(playerGui: PlayerGui, callbacks: RaceHUDCallbacks)
 		StoryBonusLines: { string }?,
 		PrimaryButtonText: string?,
 	})
+		clearGasHold()
+		clearNosHold()
 		resultsBackdrop.Visible = true
 		if res.FalseStart then
 			resultBanner.Text = "FALSE START!"
@@ -727,7 +1056,7 @@ function RaceHUD.Create(playerGui: PlayerGui, callbacks: RaceHUDCallbacks)
 			resultBanner.TextColor3 = Color3.fromRGB(255, 115, 75)
 		end
 
-		raceAgainBtn.Text = res.PrimaryButtonText or "RACE AGAIN"
+		lastPrimaryButtonText = res.PrimaryButtonText or "RACE AGAIN"
 
 		if res.TournamentBanner and res.TournamentBanner ~= "" then
 			recordBadge.Visible = true
@@ -764,6 +1093,12 @@ function RaceHUD.Create(playerGui: PlayerGui, callbacks: RaceHUDCallbacks)
 		table.insert(lines, "--------------------------------------")
 		table.insert(lines, string.format("CASH EARNED:    +$%d", res.Reward))
 		slipText.Text = table.concat(lines, "\n")
+
+		local st = InputResponsive.GetState()
+		applyLayout(st)
+		if st.InputMode == "Gamepad" then
+			GuiService.SelectedObject = raceAgainBtn
+		end
 	end
 
 	return hud
