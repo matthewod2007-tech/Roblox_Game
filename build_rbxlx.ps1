@@ -244,15 +244,18 @@ $worldParts = $worldPartList -join "`n"
 # REMOTES (Supports both RemoteFunction and RemoteEvent)
 # ---------------------------------------------------------------------
 $remoteDefinitions = @(
-    @{ Name = "GetPlayerData";    Class = "RemoteFunction" },
-    @{ Name = "BuyUpgrade";       Class = "RemoteFunction" },
-    @{ Name = "EquipUpgrade";     Class = "RemoteFunction" },
-    @{ Name = "BuyCar";           Class = "RemoteFunction" },
-    @{ Name = "SelectCar";        Class = "RemoteFunction" },
-    @{ Name = "SellCar";          Class = "RemoteFunction" },
-    @{ Name = "UpdateCosmetics";  Class = "RemoteFunction" },
-    @{ Name = "UpdateTuning";     Class = "RemoteFunction" },
-    @{ Name = "SubmitRaceResult"; Class = "RemoteFunction" }
+    @{ Name = "GetPlayerData";      Class = "RemoteFunction" },
+    @{ Name = "BuyUpgrade";         Class = "RemoteFunction" },
+    @{ Name = "EquipUpgrade";       Class = "RemoteFunction" },
+    @{ Name = "BuyCar";             Class = "RemoteFunction" },
+    @{ Name = "SelectCar";          Class = "RemoteFunction" },
+    @{ Name = "SellCar";            Class = "RemoteFunction" },
+    @{ Name = "UpdateCosmetics";    Class = "RemoteFunction" },
+    @{ Name = "UpdateTuning";       Class = "RemoteFunction" },
+    @{ Name = "SubmitRaceResult";   Class = "RemoteFunction" },
+    @{ Name = "StartTournament";    Class = "RemoteFunction" },
+    @{ Name = "GetTournamentState"; Class = "RemoteFunction" },
+    @{ Name = "AbandonTournament";  Class = "RemoteFunction" }
 )
 $remotesXml = ($remoteDefinitions | ForEach-Object { New-RemoteXml $_.Class $_.Name }) -join "`n"
 

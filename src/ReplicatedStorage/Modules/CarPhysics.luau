@@ -387,6 +387,101 @@ function CarPhysics.ComputeOpponentTargetET(baseQuarterET: number, distanceName:
 	return adjQuarter
 end
 
+export type AIRacePlan = {
+	TargetDistFt: number,
+	ReactionTime: number,
+	RunET: number,
+	FinishET: number,
+	CurveExp: number,
+	ShiftRipple: number,
+	NosStart: number, -- 0 = no NOS, else normalized progress 0.15..0.75
+	NosEnd: number,
+	LaunchWheelspin: number,
+}
+
+-- Builds a deterministic AI race kinematics plan driven by the opponent's AIProfile
+function CarPhysics.CreateAIRacePlan(opponent: any, distanceName: string, trackMods: TrackModifiers?): AIRacePlan
+	local distFt = GameConfig.TRACK.DISTANCES[distanceName] or 1320
+	local ai = (opponent and opponent.AIProfile) or {}
+	local launchSkill = math.clamp(tonumber(ai.LaunchSkill) or 0.85, 0.55, 1.0)
+	local shiftCons = math.clamp(tonumber(ai.ShiftConsistency) or 0.85, 0.55, 1.0)
+	local nosTiming = math.clamp(tonumber(ai.NosTiming) or 0, 0, 0.80)
+	local topEndBias = math.clamp(tonumber(ai.TopEndBias) or 1.0, 0.82, 1.24)
+	local rtRange = ai.ReactionRange or { 0.12, 0.26 }
+	local minRT = tonumber(rtRange[1]) or 0.12
+	local maxRT = tonumber(rtRange[2]) or 0.26
+
+	local reactionTime = minRT + math.random() * math.max(0.01, maxRT - minRT)
+	local baseTargetET = CarPhysics.ComputeOpponentTargetET(
+		tonumber(opponent and opponent.TargetQuarterET) or 12.0,
+		distanceName,
+		trackMods
+	)
+
+	-- Shift consistency controls lap-to-lap ET variance
+	local jitterMag = math.clamp((1.03 - shiftCons) * 0.45, 0.015, 0.22)
+	local jitter = (math.random() * 2 - 1) * jitterMag
+	-- Target total ET includes reaction time so the rival stays competitive around TargetQuarterET
+	local totalET = math.max(2.2, baseTargetET + jitter)
+	local runET = math.max(1.8, totalET - reactionTime * 0.65)
+
+	-- Launch torque vs top-end pull curve exponent
+	local baseDistExp = if distFt >= 5000 then 1.44 elseif distFt >= 2500 then 1.56 else 1.70
+	local styleShift = (topEndBias - 1.0) * 0.62 - (launchSkill - 0.85) * 0.42
+	local curveExp = math.clamp(baseDistExp + styleShift, 1.32, 1.98)
+
+	local nosStart = if nosTiming > 0.05 then nosTiming else 0
+	local nosEnd = if nosStart > 0 then math.min(0.95, nosStart + 0.26) else 0
+
+	return {
+		TargetDistFt = distFt,
+		ReactionTime = math.floor(reactionTime * 1000 + 0.5) / 1000,
+		RunET = runET,
+		FinishET = reactionTime + runET,
+		CurveExp = curveExp,
+		ShiftRipple = math.clamp((1.0 - shiftCons) * 0.014, 0, 0.008),
+		NosStart = nosStart,
+		NosEnd = nosEnd,
+		LaunchWheelspin = math.clamp(1.12 - launchSkill * 0.72, 0.18, 0.75),
+	}
+end
+
+local function evalPlanNormalized(plan: AIRacePlan, u: number): number
+	if u <= 0 then
+		return 0
+	end
+	local base = u ^ plan.CurveExp
+	-- Subtle mid-run NOS surge bump (vanishes at u=0 and u=1 so FinishET stays exact!)
+	local nosBump = 0
+	if plan.NosStart > 0 and u > plan.NosStart and u < 1.0 then
+		local span = math.max(0.05, 1.0 - plan.NosStart)
+		local s = (u - plan.NosStart) / span
+		nosBump = 0.032 * math.sin(math.pi * s)
+	end
+	-- Micro shift hesitation ripple for lower ShiftConsistency drivers
+	local ripple = if u < 1.0 and plan.ShiftRipple > 0
+		then -plan.ShiftRipple * math.abs(math.sin(u * math.pi * 5))
+		else 0
+	return math.max(0, base + nosBump + ripple)
+end
+
+-- Evaluates AI car at elapsedTime -> (distFt, speedFtSec, nosActive, wheelspin)
+function CarPhysics.EvaluateAIAtTime(plan: AIRacePlan, elapsedTime: number): (number, number, boolean, number)
+	local t = elapsedTime - plan.ReactionTime
+	if t <= 0 then
+		return 0, 0, false, 0
+	end
+	local u = t / math.max(0.5, plan.RunET)
+	local pNow = evalPlanNormalized(plan, u)
+	local eps = 0.004
+	local pNext = evalPlanNormalized(plan, u + eps)
+	local distFt = plan.TargetDistFt * pNow
+	local speedFtSec = math.max(0, plan.TargetDistFt * ((pNext - pNow) / (eps * math.max(0.5, plan.RunET))))
+	local nosActive = (plan.NosStart > 0 and u >= plan.NosStart and u <= plan.NosEnd)
+	local wheelspin = if t < 1.1 then plan.LaunchWheelspin * (1 - t / 1.1) else 0
+	return distFt, speedFtSec, nosActive, wheelspin
+end
+
 -- Returns an AI progress curve (distance in ft at time t) calibrated to targetET and targetDistFt
 function CarPhysics.ComputeAIDistance(elapsedTime: number, targetET: number, targetDistFt: number?): (number, number)
 	if elapsedTime <= 0 then
@@ -394,12 +489,55 @@ function CarPhysics.ComputeAIDistance(elapsedTime: number, targetET: number, tar
 	end
 	local distGoal = targetDistFt or 1320
 	local safeET = math.max(1.5, targetET)
-	-- Exponent tapers slightly on longer 1/2 & 1 Mile runs where cars approach top speed
 	local exp = if distGoal >= 5000 then 1.46 elseif distGoal >= 2500 then 1.58 else 1.72
 	local ratio = elapsedTime / safeET
 	local dist = distGoal * (ratio ^ exp)
 	local speedFtSec = (distGoal * exp / safeET) * (ratio ^ (exp - 1))
 	return dist, speedFtSec
+end
+
+-- Rough typical 1/4 mile ET for a given CarStats build (used for Class-Matched Quick Race)
+function CarPhysics.EstimateTypicalQuarterET(stats: CarStats): number
+	local hpPerTon = (stats.TotalHP + stats.NosHP * 0.55) / (stats.Weight / 2000)
+	local gripFactor = math.clamp(stats.Grip + (stats.LaunchTransfer or 0) * 0.5, 0.72, 2.2)
+	local raw = 22.8 / (math.max(40, hpPerTon) ^ 0.278) / (gripFactor ^ 0.14)
+	return math.clamp(raw, 4.95, 15.2)
+end
+
+-- Class-Matched Quick Race Generator: selects/tunes an opponent within ±30 of player's Rating!
+function CarPhysics.GenerateQuickRaceOpponent(playerStats: CarStats): any
+	local targetRating = playerStats.Rating
+	local matches = {}
+	local closestOpp = GameConfig.OPPONENTS[1]
+	local closestDelta = math.huge
+
+	for _, opp in ipairs(GameConfig.OPPONENTS) do
+		local delta = math.abs((opp.Rating or 150) - targetRating)
+		if delta <= 30 then
+			table.insert(matches, opp)
+		end
+		if delta < closestDelta then
+			closestDelta = delta
+			closestOpp = opp
+		end
+	end
+
+	local baseOpp = if #matches > 0 then matches[math.random(1, #matches)] else closestOpp
+	local clone = {}
+	for k, v in pairs(baseOpp) do
+		clone[k] = v
+	end
+
+	-- Tune Quick Race rival tightly around the player's Rating (±30) & realistic 1/4 mile capability
+	local ratingOffset = math.random(-28, 28)
+	clone.Rating = math.max(90, targetRating + ratingOffset)
+	local playerEstET = CarPhysics.EstimateTypicalQuarterET(playerStats)
+	local difficultySwing = 1.0 + (-ratingOffset / 950) + (math.random() * 0.04 - 0.02)
+	clone.TargetQuarterET = math.floor(math.clamp(playerEstET * difficultySwing, 4.9, 15.4) * 100 + 0.5) / 100
+	clone.Reward = math.max(1200, math.floor((targetRating ^ 1.38) * 2.15 / 50 + 0.5) * 50)
+	clone.IsQuickRace = true
+	clone.DifficultyLabel = "MATCHED " .. playerStats.ClassLetter
+	return clone
 end
 
 -- Rough minimum physically plausible ET for server anti-cheat validation (accounts for distance + track modifiers)

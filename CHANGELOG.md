@@ -6,6 +6,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Conv
 ## [Unreleased]
 
 ### Added
+- **Phase 3 — Expanded Opponents, Rival Crews & Bracket Tournaments:**
+  - 30 named AI opponents across 6 Racing Leagues (`Street Amateur`, `Midnight Tuners`, `Muscle Heavyweights`, `Pro Street`, `Outlaw Radial`, `Apex Unlimited`) in `OpponentsData.luau` with full cosmetics and `AIProfile` driving profiles.
+  - Realistic AI race kinematics (`CreateAIRacePlan` / `EvaluateAIAtTime`) with sampled reaction times, launch torque vs. top-end pull curves, shift consistency variance, and visible mid-run NOS flame bursts, plus Class-Matched Quick Race (`±30` rating) in `CarPhysics.luau`.
+  - Server-authoritative 8-Car Bracket Tournaments (`TournamentService.luau`, `StartTournament`/`GetTournamentState`/`AbandonTournament` remotes) across 6 Cup tiers with Quarterfinals → Semifinals → Finals ladders, entry fees, prize pools, Bonus Reward Crates (with Jackpot rolls), and a visual **8-Car Bracket Modal** in `GarageUI.luau`.
 - **Phase 1 — Dynamic Multi-Track System:**
   - 6 biome tracks in `TracksData.luau` (`alpine_highway`, `harbor_docks`, `tokyo_express`, `coastal_bridge`, `pro_dragway`, `salt_flats`) supporting `1/8`, `1/4`, `1/2`, and `1 Mile` distances with unique lighting, weather, and surface/air/aero physics modifiers.
   - Client-side procedural `TrackBuilder.luau` with safely tiled roadbeds up to 5,280+ studs, Burnout Box pad, finish gantries, dynamic Lighting/Atmosphere/Bloom/ColorCorrection, and Snow/Rain/Dust/Clear weather emitters.

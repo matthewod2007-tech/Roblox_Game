@@ -11,6 +11,10 @@ local GarageUI = {}
 
 export type GarageCallbacks = {
 	OnStartRace: (opponentId: string, trackId: string, distanceName: string, isAuto: boolean) -> (),
+	OnStartQuickRace: ((trackId: string, distanceName: string, isAuto: boolean) -> ())?,
+	OnStartTournament: ((tournamentId: string) -> ())?,
+	OnRaceTournamentHeat: ((isAuto: boolean) -> ())?,
+	OnAbandonTournament: (() -> ())?,
 	OnSelectTrack: ((trackId: string) -> ())?,
 	OnBuyOrEquipUpgrade: (category: string, upgradeId: string) -> (),
 	OnBuyOrSelectCar: (carId: string) -> (),
@@ -58,6 +62,9 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 	local selectedTrackId = "alpine_highway"
 	local selectedDistance = "1/4 Mile"
 	local isAutoTrans = false
+	local selectedRaceSubTab: "LEAGUES" | "QUICK" | "TOURNAMENTS" = "LEAGUES"
+	local selectedLeagueId = "street_amateur"
+	local activeTournament: any = nil
 	local selectedClassFilter = "ALL"
 	local carouselIndex = 1
 	local confirmSellCarId: string? = nil
@@ -173,6 +180,293 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 	dynoBody.Parent = dynoCard
 
 	-----------------------------------------------------------------
+	-- 8-CAR BRACKET TOURNAMENT MODAL (CENTER OVERLAY)
+	-----------------------------------------------------------------
+	local bracketBackdrop = Instance.new("Frame")
+	bracketBackdrop.Name = "BracketModal"
+	bracketBackdrop.Size = UDim2.fromScale(1, 1)
+	bracketBackdrop.BackgroundColor3 = Color3.fromRGB(6, 9, 16)
+	bracketBackdrop.BackgroundTransparency = 0.35
+	bracketBackdrop.Visible = false
+	bracketBackdrop.ZIndex = 24
+	bracketBackdrop.Parent = gui
+
+	local bracketBox = Instance.new("Frame")
+	bracketBox.Size = UDim2.new(0, 760, 0, 470)
+	bracketBox.Position = UDim2.new(0.5, -380, 0.5, -235)
+	bracketBox.BackgroundColor3 = Color3.fromRGB(16, 20, 32)
+	bracketBox.ZIndex = 25
+	bracketBox.Parent = bracketBackdrop
+	corner(bracketBox, 14)
+	stroke(bracketBox, Color3.fromRGB(245, 190, 55), 2.5)
+
+	local bracketTitle = Instance.new("TextLabel")
+	bracketTitle.Size = UDim2.new(1, -80, 0, 32)
+	bracketTitle.Position = UDim2.new(0, 18, 0, 10)
+	bracketTitle.BackgroundTransparency = 1
+	bracketTitle.Font = Enum.Font.GothamBlack
+	bracketTitle.TextXAlignment = Enum.TextXAlignment.Left
+	bracketTitle.Text = "8-CAR BRACKET TOURNAMENT"
+	bracketTitle.TextColor3 = Color3.fromRGB(255, 220, 75)
+	bracketTitle.TextSize = 20
+	bracketTitle.ZIndex = 26
+	bracketTitle.Parent = bracketBox
+
+	local bracketSub = Instance.new("TextLabel")
+	bracketSub.Size = UDim2.new(1, -80, 0, 20)
+	bracketSub.Position = UDim2.new(0, 18, 0, 40)
+	bracketSub.BackgroundTransparency = 1
+	bracketSub.Font = Enum.Font.Code
+	bracketSub.TextXAlignment = Enum.TextXAlignment.Left
+	bracketSub.Text = ""
+	bracketSub.TextColor3 = Color3.fromRGB(145, 210, 255)
+	bracketSub.TextSize = 13
+	bracketSub.ZIndex = 26
+	bracketSub.Parent = bracketBox
+
+	local closeBracketBtn = Instance.new("TextButton")
+	closeBracketBtn.Size = UDim2.new(0, 34, 0, 34)
+	closeBracketBtn.Position = UDim2.new(1, -46, 0, 12)
+	closeBracketBtn.BackgroundColor3 = Color3.fromRGB(52, 58, 78)
+	closeBracketBtn.Font = Enum.Font.GothamBlack
+	closeBracketBtn.Text = "X"
+	closeBracketBtn.TextColor3 = Color3.fromRGB(240, 244, 255)
+	closeBracketBtn.TextSize = 16
+	closeBracketBtn.ZIndex = 26
+	closeBracketBtn.Parent = bracketBox
+	corner(closeBracketBtn, 8)
+	closeBracketBtn.MouseButton1Click:Connect(function()
+		bracketBackdrop.Visible = false
+	end)
+
+	local bracketContent = Instance.new("Frame")
+	bracketContent.Size = UDim2.new(1, -32, 0, 328)
+	bracketContent.Position = UDim2.new(0, 16, 0, 68)
+	bracketContent.BackgroundColor3 = Color3.fromRGB(11, 14, 22)
+	bracketContent.ZIndex = 26
+	bracketContent.Parent = bracketBox
+	corner(bracketContent, 10)
+	stroke(bracketContent, Color3.fromRGB(48, 58, 82), 1.5)
+
+	local bracketFooter = Instance.new("Frame")
+	bracketFooter.Size = UDim2.new(1, -32, 0, 52)
+	bracketFooter.Position = UDim2.new(0, 16, 1, -64)
+	bracketFooter.BackgroundTransparency = 1
+	bracketFooter.ZIndex = 26
+	bracketFooter.Parent = bracketBox
+
+	local function renderBracketModal()
+		for _, ch in ipairs(bracketContent:GetChildren()) do
+			if not ch:IsA("UICorner") and not ch:IsA("UIStroke") then
+				ch:Destroy()
+			end
+		end
+		for _, ch in ipairs(bracketFooter:GetChildren()) do
+			ch:Destroy()
+		end
+
+		local b = activeTournament
+		if not b then
+			bracketBackdrop.Visible = false
+			return
+		end
+
+		local trk = GameConfig.GetTrackById(b.TrackId)
+		bracketTitle.Text = string.upper(b.Name)
+		bracketSub.Text = string.format(
+			"%s • %s  |  PRIZE POOL: %s  |  BONUS: %s",
+			string.upper(trk.ShortName or trk.Name),
+			string.upper(b.DistanceName),
+			formatMoney(b.PrizePool or 0),
+			b.CrateName or "Reward Crate"
+		)
+
+		local colHeaders = { "QUARTERFINALS", "SEMIFINALS", "FINALS & CHAMPION" }
+		for ci, hText in ipairs(colHeaders) do
+			local hdr = Instance.new("TextLabel")
+			hdr.Size = UDim2.new(0, 224, 0, 22)
+			hdr.Position = UDim2.new(0, 14 + (ci - 1) * 238, 0, 8)
+			hdr.BackgroundTransparency = 1
+			hdr.Font = Enum.Font.GothamBlack
+			hdr.Text = hText
+			hdr.TextColor3 = if b.CurrentRound == ci then Color3.fromRGB(255, 220, 75) else Color3.fromRGB(130, 150, 185)
+			hdr.TextSize = 12
+			hdr.ZIndex = 27
+			hdr.Parent = bracketContent
+		end
+
+		local function drawHeatBox(heat: any, x: number, y: number, isActiveHeat: boolean)
+			local box = Instance.new("Frame")
+			box.Size = UDim2.new(0, 224, 0, 62)
+			box.Position = UDim2.new(0, x, 0, y)
+			box.BackgroundColor3 = if isActiveHeat then Color3.fromRGB(28, 42, 62) else Color3.fromRGB(22, 27, 40)
+			box.ZIndex = 27
+			box.Parent = bracketContent
+			corner(box, 8)
+			stroke(box, if isActiveHeat then Color3.fromRGB(85, 240, 145) else Color3.fromRGB(54, 64, 88), if isActiveHeat then 2 else 1)
+
+			local function drawSlot(entrant: any?, et: number?, isWinner: boolean, slotY: number)
+				local lbl = Instance.new("TextLabel")
+				lbl.Size = UDim2.new(1, -14, 0, 24)
+				lbl.Position = UDim2.new(0, 8, 0, slotY)
+				lbl.BackgroundTransparency = 1
+				lbl.Font = if entrant and entrant.IsPlayer then Enum.Font.GothamBlack else Enum.Font.Code
+				lbl.TextXAlignment = Enum.TextXAlignment.Left
+				lbl.TextTruncate = Enum.TextTruncate.AtEnd
+				lbl.TextSize = 11
+				lbl.ZIndex = 28
+				if not entrant then
+					lbl.Text = "TBD"
+					lbl.TextColor3 = Color3.fromRGB(100, 110, 130)
+				else
+					local etStr = if et then (if et > 90 then " (FOUL)" else string.format(" (%.2fs)", et)) else ""
+					local prefix = if entrant.IsPlayer then "[YOU] " else string.format("#%d ", entrant.Seed or 0)
+					lbl.Text = prefix .. entrant.Name .. etStr
+					if isWinner then
+						lbl.TextColor3 = Color3.fromRGB(85, 248, 145)
+					elseif entrant.IsPlayer then
+						lbl.TextColor3 = Color3.fromRGB(255, 228, 95)
+					else
+						lbl.TextColor3 = Color3.fromRGB(210, 222, 242)
+					end
+				end
+				lbl.Parent = box
+			end
+
+			local winA = heat.Winner ~= nil and heat.A ~= nil and heat.Winner.Name == heat.A.Name
+			local winB = heat.Winner ~= nil and heat.B ~= nil and heat.Winner.Name == heat.B.Name
+			drawSlot(heat.A, heat.A_ET, winA, 5)
+			drawSlot(heat.B, heat.B_ET, winB, 33)
+		end
+
+		-- Column 1: 4 Quarterfinals
+		for hi, heat in ipairs(b.Rounds[1] or {}) do
+			local activeNow = (b.Status == "ACTIVE" and b.CurrentRound == 1 and heat.IsPlayerHeat)
+			drawHeatBox(heat, 14, 36 + (hi - 1) * 72, activeNow)
+		end
+
+		-- Column 2: 2 Semifinals
+		for hi, heat in ipairs(b.Rounds[2] or {}) do
+			local activeNow = (b.Status == "ACTIVE" and b.CurrentRound == 2 and heat.IsPlayerHeat)
+			drawHeatBox(heat, 252, 72 + (hi - 1) * 144, activeNow)
+		end
+
+		-- Column 3: Finals + Champion Trophy Card
+		local finalHeat = b.Rounds[3] and b.Rounds[3][1]
+		if finalHeat then
+			local activeNow = (b.Status == "ACTIVE" and b.CurrentRound == 3 and finalHeat.IsPlayerHeat)
+			drawHeatBox(finalHeat, 490, 94, activeNow)
+		end
+
+		local champCard = Instance.new("Frame")
+		champCard.Size = UDim2.new(0, 224, 0, 118)
+		champCard.Position = UDim2.new(0, 490, 0, 178)
+		champCard.BackgroundColor3 = if b.Status == "WON"
+			then Color3.fromRGB(34, 62, 42)
+			elseif b.Status == "ELIMINATED" then Color3.fromRGB(58, 28, 34)
+			else Color3.fromRGB(24, 28, 42)
+		champCard.ZIndex = 27
+		champCard.Parent = bracketContent
+		corner(champCard, 9)
+		stroke(champCard, if b.Status == "WON" then Color3.fromRGB(255, 215, 65) else Color3.fromRGB(70, 82, 112), 1.5)
+
+		local champLbl = Instance.new("TextLabel")
+		champLbl.Size = UDim2.new(1, -16, 1, -16)
+		champLbl.Position = UDim2.new(0, 8, 0, 8)
+		champLbl.BackgroundTransparency = 1
+		champLbl.Font = Enum.Font.GothamBold
+		champLbl.TextWrapped = true
+		champLbl.TextSize = 12
+		champLbl.ZIndex = 28
+		if b.Status == "WON" then
+			local crateTxt = if b.CrateReward then ("\n" .. b.CrateReward.Label) else ""
+			champLbl.Text = string.format("CHAMPION!\n%s\nPRIZE: %s%s", b.Champion and b.Champion.Name or "YOU", formatMoney(b.PrizePool), crateTxt)
+			champLbl.TextColor3 = Color3.fromRGB(255, 232, 105)
+		elseif b.Status == "ELIMINATED" then
+			champLbl.Text = string.format("ELIMINATED!\nCHAMPION: %s\nUpgrade & try again!", b.Champion and b.Champion.Name or "Rival")
+			champLbl.TextColor3 = Color3.fromRGB(255, 145, 150)
+		else
+			local rNames = { "QUARTERFINALS", "SEMIFINALS", "FINALS" }
+			champLbl.Text = string.format("NEXT ROUND:\n%s\nWin 3 heats for %s + Bonus Crate!", rNames[b.CurrentRound] or "HEAT", formatMoney(b.PrizePool))
+			champLbl.TextColor3 = Color3.fromRGB(185, 215, 248)
+		end
+		champLbl.Parent = champCard
+
+		-- Footer action buttons
+		if b.Status == "ACTIVE" then
+			local rLabels = { "RACE QUARTERFINAL!", "RACE SEMIFINAL!", "RACE FINALS!" }
+			local raceBtn = Instance.new("TextButton")
+			raceBtn.Size = UDim2.new(0, 320, 0, 44)
+			raceBtn.Position = UDim2.new(0, 0, 0, 4)
+			raceBtn.BackgroundColor3 = Color3.fromRGB(45, 185, 95)
+			raceBtn.Font = Enum.Font.GothamBlack
+			raceBtn.Text = rLabels[b.CurrentRound] or "RACE NEXT HEAT!"
+			raceBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+			raceBtn.TextSize = 16
+			raceBtn.ZIndex = 27
+			raceBtn.Parent = bracketFooter
+			corner(raceBtn, 9)
+			raceBtn.MouseButton1Click:Connect(function()
+				bracketBackdrop.Visible = false
+				panel.Visible = false
+				activeTab = nil
+				if callbacks.OnRaceTournamentHeat then
+					callbacks.OnRaceTournamentHeat(isAutoTrans)
+				end
+			end)
+
+			local transBtn = Instance.new("TextButton")
+			transBtn.Size = UDim2.new(0, 195, 0, 44)
+			transBtn.Position = UDim2.new(0, 332, 0, 4)
+			transBtn.BackgroundColor3 = Color3.fromRGB(45, 52, 74)
+			transBtn.Font = Enum.Font.GothamBold
+			transBtn.Text = if isAutoTrans then "TRANS: AUTO" else "TRANS: MANUAL"
+			transBtn.TextColor3 = Color3.fromRGB(255, 220, 105)
+			transBtn.TextSize = 13
+			transBtn.ZIndex = 27
+			transBtn.Parent = bracketFooter
+			corner(transBtn, 9)
+			transBtn.MouseButton1Click:Connect(function()
+				isAutoTrans = not isAutoTrans
+				renderBracketModal()
+			end)
+
+			local abBtn = Instance.new("TextButton")
+			abBtn.Size = UDim2.new(0, 185, 0, 44)
+			abBtn.Position = UDim2.new(1, -185, 0, 4)
+			abBtn.BackgroundColor3 = Color3.fromRGB(140, 48, 58)
+			abBtn.Font = Enum.Font.GothamBlack
+			abBtn.Text = "ABANDON BRACKET"
+			abBtn.TextColor3 = Color3.fromRGB(255, 235, 235)
+			abBtn.TextSize = 12
+			abBtn.ZIndex = 27
+			abBtn.Parent = bracketFooter
+			corner(abBtn, 9)
+			abBtn.MouseButton1Click:Connect(function()
+				bracketBackdrop.Visible = false
+				if callbacks.OnAbandonTournament then
+					callbacks.OnAbandonTournament()
+				end
+			end)
+		else
+			local doneBtn = Instance.new("TextButton")
+			doneBtn.Size = UDim2.new(0, 240, 0, 44)
+			doneBtn.Position = UDim2.new(0.5, -120, 0, 4)
+			doneBtn.BackgroundColor3 = Color3.fromRGB(58, 118, 220)
+			doneBtn.Font = Enum.Font.GothamBlack
+			doneBtn.Text = "CLOSE BRACKET"
+			doneBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+			doneBtn.TextSize = 15
+			doneBtn.ZIndex = 27
+			doneBtn.Parent = bracketFooter
+			corner(doneBtn, 9)
+			doneBtn.MouseButton1Click:Connect(function()
+				bracketBackdrop.Visible = false
+			end)
+		end
+	end
+
+	-----------------------------------------------------------------
 	-- RIGHT SLIDE-OVER PANEL (Leaves left/center open to view car!)
 	-----------------------------------------------------------------
 	local panel = Instance.new("Frame")
@@ -237,169 +531,391 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 	local renderActivePanel: () -> ()
 
 	local function buildRacePanel()
-		panelTitle.Text = "DRAG RACE SETUP"
+		panelTitle.Text = "RACE HUB: LEAGUES & BRACKETS"
 
 		local activeTrack = GameConfig.GetTrackById(selectedTrackId)
 		if not GameConfig.TrackSupportsDistance(activeTrack.Id, selectedDistance) then
 			selectedDistance = GameConfig.GetTrackDefaultDistance(activeTrack.Id)
 		end
 
-		-- Track selector header + 2x3 grid of all 6 biomes
-		local trkHdr = Instance.new("TextLabel")
-		trkHdr.Size = UDim2.new(1, -4, 0, 20)
-		trkHdr.BackgroundTransparency = 1
-		trkHdr.Font = Enum.Font.GothamBold
-		trkHdr.TextXAlignment = Enum.TextXAlignment.Left
-		trkHdr.Text = "SELECT TRACK BIOME"
-		trkHdr.TextColor3 = Color3.fromRGB(165, 190, 230)
-		trkHdr.TextSize = 12
-		trkHdr.Parent = panelBody
+		-- Sub-mode tabs: LEAGUES (30) | QUICK RACE | TOURNAMENTS
+		local subTabRow = Instance.new("Frame")
+		subTabRow.Size = UDim2.new(1, -4, 0, 36)
+		subTabRow.BackgroundTransparency = 1
+		subTabRow.Parent = panelBody
 
-		local trkGrid = Instance.new("Frame")
-		trkGrid.Size = UDim2.new(1, -4, 0, 114)
-		trkGrid.BackgroundTransparency = 1
-		trkGrid.Parent = panelBody
+		local subTabs = {
+			{ Id = "LEAGUES", Label = "LEAGUES (30)" },
+			{ Id = "QUICK", Label = "QUICK RACE" },
+			{ Id = "TOURNAMENTS", Label = "TOURNAMENTS" },
+		}
+		for idx, st in ipairs(subTabs) do
+			local isAct = (selectedRaceSubTab == st.Id)
+			local sb = Instance.new("TextButton")
+			sb.Size = UDim2.new(0.32, 0, 1, 0)
+			sb.Position = UDim2.new((idx - 1) * 0.34, 0, 0, 0)
+			sb.BackgroundColor3 = if isAct then Color3.fromRGB(245, 175, 45) else Color3.fromRGB(30, 36, 52)
+			sb.Font = Enum.Font.GothamBlack
+			sb.Text = st.Label
+			sb.TextColor3 = if isAct then Color3.fromRGB(18, 20, 28) else Color3.fromRGB(210, 222, 245)
+			sb.TextSize = 11
+			sb.Parent = subTabRow
+			corner(sb, 8)
+			sb.MouseButton1Click:Connect(function()
+				selectedRaceSubTab = st.Id :: any
+				renderActivePanel()
+			end)
+		end
 
-		for idx, trk in ipairs(GameConfig.TRACKS) do
-			local col = (idx - 1) % 2
-			local row = math.floor((idx - 1) / 2)
-			local isSel = (trk.Id == activeTrack.Id)
-			local tb = Instance.new("TextButton")
-			tb.Size = UDim2.new(0.49, 0, 0, 34)
-			tb.Position = UDim2.new(col * 0.51, 0, 0, row * 38)
-			tb.BackgroundColor3 = if isSel then Color3.fromRGB(45, 92, 145) else Color3.fromRGB(28, 34, 50)
-			tb.Font = Enum.Font.GothamBold
-			tb.Text = string.format("%s (%.2fx)", trk.ShortName or trk.Name, trk.GripMult or 1.0)
-			tb.TextColor3 = if isSel then Color3.fromRGB(255, 240, 145) else Color3.fromRGB(205, 218, 240)
-			tb.TextSize = 11
-			tb.Parent = trkGrid
-			corner(tb, 7)
-			if isSel then
-				stroke(tb, Color3.fromRGB(115, 205, 255), 1.5)
+		-- Shared Track/Distance/Transmission picker for LEAGUES & QUICK RACE
+		if selectedRaceSubTab ~= "TOURNAMENTS" then
+			local trkGrid = Instance.new("Frame")
+			trkGrid.Size = UDim2.new(1, -4, 0, 112)
+			trkGrid.BackgroundTransparency = 1
+			trkGrid.Parent = panelBody
+
+			for idx, trk in ipairs(GameConfig.TRACKS) do
+				local col = (idx - 1) % 2
+				local row = math.floor((idx - 1) / 2)
+				local isSel = (trk.Id == activeTrack.Id)
+				local tb = Instance.new("TextButton")
+				tb.Size = UDim2.new(0.49, 0, 0, 33)
+				tb.Position = UDim2.new(col * 0.51, 0, 0, row * 37)
+				tb.BackgroundColor3 = if isSel then Color3.fromRGB(45, 92, 145) else Color3.fromRGB(28, 34, 50)
+				tb.Font = Enum.Font.GothamBold
+				tb.Text = string.format("%s (%.2fx)", trk.ShortName or trk.Name, trk.GripMult or 1.0)
+				tb.TextColor3 = if isSel then Color3.fromRGB(255, 240, 145) else Color3.fromRGB(205, 218, 240)
+				tb.TextSize = 11
+				tb.Parent = trkGrid
+				corner(tb, 7)
+				if isSel then
+					stroke(tb, Color3.fromRGB(115, 205, 255), 1.5)
+				end
+				tb.MouseButton1Click:Connect(function()
+					selectedTrackId = trk.Id
+					if not GameConfig.TrackSupportsDistance(trk.Id, selectedDistance) then
+						selectedDistance = GameConfig.GetTrackDefaultDistance(trk.Id)
+					end
+					if callbacks.OnSelectTrack then
+						callbacks.OnSelectTrack(trk.Id)
+					end
+					renderActivePanel()
+				end)
 			end
-			tb.MouseButton1Click:Connect(function()
-				selectedTrackId = trk.Id
-				if not GameConfig.TrackSupportsDistance(trk.Id, selectedDistance) then
-					selectedDistance = GameConfig.GetTrackDefaultDistance(trk.Id)
-				end
-				if callbacks.OnSelectTrack then
-					callbacks.OnSelectTrack(trk.Id)
-				end
+
+			local trkInfo = Instance.new("TextLabel")
+			trkInfo.Size = UDim2.new(1, -4, 0, 24)
+			trkInfo.BackgroundColor3 = Color3.fromRGB(20, 25, 38)
+			trkInfo.Font = Enum.Font.Code
+			trkInfo.Text = string.format(
+				"GRIP %.2fx | AIR %.2fx | AERO %.2fx | %s",
+				activeTrack.GripMult or 1.0,
+				activeTrack.AirDensity or 1.0,
+				activeTrack.AeroMult or 1.0,
+				string.upper(activeTrack.Weather or "Clear")
+			)
+			trkInfo.TextColor3 = Color3.fromRGB(155, 220, 255)
+			trkInfo.TextSize = 11
+			trkInfo.Parent = panelBody
+			corner(trkInfo, 6)
+
+			local distRow = Instance.new("Frame")
+			distRow.Size = UDim2.new(1, -4, 0, 34)
+			distRow.BackgroundTransparency = 1
+			distRow.Parent = panelBody
+
+			local distCount = math.max(1, #activeTrack.Distances)
+			local btnW = (1 / distCount) - 0.02
+			for idx, dName in ipairs(activeTrack.Distances) do
+				local isActive = (dName == selectedDistance)
+				local db = Instance.new("TextButton")
+				db.Size = UDim2.new(btnW, 0, 1, 0)
+				db.Position = UDim2.new((idx - 1) * (1 / distCount), 0, 0, 0)
+				db.BackgroundColor3 = if isActive then Color3.fromRGB(240, 168, 40) else Color3.fromRGB(32, 38, 56)
+				db.Font = Enum.Font.GothamBlack
+				db.Text = string.upper(dName)
+				db.TextColor3 = if isActive then Color3.fromRGB(18, 20, 28) else Color3.fromRGB(205, 218, 240)
+				db.TextSize = 12
+				db.Parent = distRow
+				corner(db, 7)
+				db.MouseButton1Click:Connect(function()
+					selectedDistance = dName
+					renderActivePanel()
+				end)
+			end
+
+			local transBtn = Instance.new("TextButton")
+			transBtn.Size = UDim2.new(1, -4, 0, 34)
+			transBtn.BackgroundColor3 = Color3.fromRGB(42, 48, 68)
+			transBtn.Font = Enum.Font.GothamBold
+			transBtn.Text = if isAutoTrans then "TRANSMISSION: EASY AUTO" else "TRANSMISSION: MANUAL SHIFT (PCR)"
+			transBtn.TextColor3 = Color3.fromRGB(255, 220, 105)
+			transBtn.TextSize = 12
+			transBtn.Parent = panelBody
+			corner(transBtn, 8)
+			transBtn.MouseButton1Click:Connect(function()
+				isAutoTrans = not isAutoTrans
 				renderActivePanel()
 			end)
 		end
 
-		-- Active Track physics & weather summary strip
-		local trkInfo = Instance.new("TextLabel")
-		trkInfo.Size = UDim2.new(1, -4, 0, 26)
-		trkInfo.BackgroundColor3 = Color3.fromRGB(20, 25, 38)
-		trkInfo.Font = Enum.Font.Code
-		trkInfo.Text = string.format(
-			"GRIP %.2fx | AIR %.2fx | AERO %.2fx | %s",
-			activeTrack.GripMult or 1.0,
-			activeTrack.AirDensity or 1.0,
-			activeTrack.AeroMult or 1.0,
-			string.upper(activeTrack.Weather or "Clear")
-		)
-		trkInfo.TextColor3 = Color3.fromRGB(155, 220, 255)
-		trkInfo.TextSize = 11
-		trkInfo.Parent = panelBody
-		corner(trkInfo, 6)
+		-----------------------------------------------------------------
+		-- SUB-TAB 1: CLASS-MATCHED QUICK RACE (±30 Rating)
+		-----------------------------------------------------------------
+		if selectedRaceSubTab == "QUICK" then
+			local pStats = CarPhysics.ComputeStats(currentProfile)
+			local distScale = GameConfig.TRACK.DISTANCE_REWARD_SCALE[selectedDistance] or 1.0
+			local estReward = math.floor(math.max(1200, math.floor((pStats.Rating ^ 1.38) * 2.15 / 50 + 0.5) * 50) * distScale)
 
-		-- Distance selector filtered strictly to the active track's supported distances!
-		local distRow = Instance.new("Frame")
-		distRow.Size = UDim2.new(1, -4, 0, 36)
-		distRow.BackgroundTransparency = 1
-		distRow.Parent = panelBody
+			local qCard = Instance.new("Frame")
+			qCard.Size = UDim2.new(1, -4, 0, 168)
+			qCard.BackgroundColor3 = Color3.fromRGB(22, 36, 52)
+			qCard.Parent = panelBody
+			corner(qCard, 12)
+			stroke(qCard, Color3.fromRGB(85, 210, 255), 2)
 
-		local distCount = math.max(1, #activeTrack.Distances)
-		local btnW = (1 / distCount) - 0.02
-		for idx, dName in ipairs(activeTrack.Distances) do
-			local isActive = (dName == selectedDistance)
-			local db = Instance.new("TextButton")
-			db.Size = UDim2.new(btnW, 0, 1, 0)
-			db.Position = UDim2.new((idx - 1) * (1 / distCount), 0, 0, 0)
-			db.BackgroundColor3 = if isActive then Color3.fromRGB(240, 168, 40) else Color3.fromRGB(32, 38, 56)
-			db.Font = Enum.Font.GothamBlack
-			db.Text = string.upper(dName)
-			db.TextColor3 = if isActive then Color3.fromRGB(18, 20, 28) else Color3.fromRGB(205, 218, 240)
-			db.TextSize = 12
-			db.Parent = distRow
-			corner(db, 7)
-			db.MouseButton1Click:Connect(function()
-				selectedDistance = dName
+			local qTitle = Instance.new("TextLabel")
+			qTitle.Size = UDim2.new(1, -24, 0, 28)
+			qTitle.Position = UDim2.new(0, 12, 0, 10)
+			qTitle.BackgroundTransparency = 1
+			qTitle.Font = Enum.Font.GothamBlack
+			qTitle.TextXAlignment = Enum.TextXAlignment.Left
+			qTitle.Text = "CLASS-MATCHED QUICK RACE"
+			qTitle.TextColor3 = Color3.fromRGB(255, 225, 85)
+			qTitle.TextSize = 17
+			qTitle.Parent = qCard
+
+			local qDesc = Instance.new("TextLabel")
+			qDesc.Size = UDim2.new(1, -24, 0, 68)
+			qDesc.Position = UDim2.new(0, 12, 0, 38)
+			qDesc.BackgroundTransparency = 1
+			qDesc.Font = Enum.Font.Code
+			qDesc.TextXAlignment = Enum.TextXAlignment.Left
+			qDesc.TextWrapped = true
+			qDesc.Text = string.format(
+				"YOUR BUILD: [%s] RATING %d (%d HP)\nMATCH WINDOW: RATING %d - %d (±30)\nEST. WIN PAYOUT: %s",
+				pStats.ClassLetter,
+				pStats.Rating,
+				pStats.TotalHP,
+				math.max(90, pStats.Rating - 30),
+				pStats.Rating + 30,
+				formatMoney(estReward)
+			)
+			qDesc.TextColor3 = Color3.fromRGB(205, 232, 255)
+			qDesc.TextSize = 13
+			qDesc.Parent = qCard
+
+			local qBtn = Instance.new("TextButton")
+			qBtn.Size = UDim2.new(1, -24, 0, 44)
+			qBtn.Position = UDim2.new(0, 12, 1, -54)
+			qBtn.BackgroundColor3 = Color3.fromRGB(45, 185, 95)
+			qBtn.Font = Enum.Font.GothamBlack
+			qBtn.Text = "FIND MATCH & RACE!"
+			qBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+			qBtn.TextSize = 16
+			qBtn.Parent = qCard
+			corner(qBtn, 9)
+			qBtn.MouseButton1Click:Connect(function()
+				panel.Visible = false
+				activeTab = nil
+				if callbacks.OnStartQuickRace then
+					callbacks.OnStartQuickRace(activeTrack.Id, selectedDistance, isAutoTrans)
+				end
+			end)
+			return
+		end
+
+		-----------------------------------------------------------------
+		-- SUB-TAB 2: 8-CAR BRACKET TOURNAMENTS
+		-----------------------------------------------------------------
+		if selectedRaceSubTab == "TOURNAMENTS" then
+			if activeTournament and activeTournament.Status == "ACTIVE" then
+				local actBanner = Instance.new("TextButton")
+				actBanner.Size = UDim2.new(1, -4, 0, 48)
+				actBanner.BackgroundColor3 = Color3.fromRGB(40, 145, 90)
+				actBanner.Font = Enum.Font.GothamBlack
+				actBanner.Text = "OPEN ACTIVE BRACKET: " .. string.upper(activeTournament.Name)
+				actBanner.TextColor3 = Color3.fromRGB(255, 255, 255)
+				actBanner.TextSize = 13
+				actBanner.Parent = panelBody
+				corner(actBanner, 9)
+				stroke(actBanner, Color3.fromRGB(130, 255, 175), 2)
+				actBanner.MouseButton1Click:Connect(function()
+					renderBracketModal()
+					bracketBackdrop.Visible = true
+				end)
+			end
+
+			for _, t in ipairs(GameConfig.TOURNAMENTS) do
+				local trk = GameConfig.GetTrackById(t.TrackId)
+				local card = Instance.new("Frame")
+				card.Size = UDim2.new(1, -4, 0, 110)
+				card.BackgroundColor3 = Color3.fromRGB(24, 29, 44)
+				card.Parent = panelBody
+				corner(card, 10)
+				stroke(card, Color3.fromRGB(t.BadgeColor[1], t.BadgeColor[2], t.BadgeColor[3]), 1.5)
+
+				local nameLbl = Instance.new("TextLabel")
+				nameLbl.Size = UDim2.new(0.66, 0, 0, 24)
+				nameLbl.Position = UDim2.new(0, 12, 0, 8)
+				nameLbl.BackgroundTransparency = 1
+				nameLbl.Font = Enum.Font.GothamBlack
+				nameLbl.TextXAlignment = Enum.TextXAlignment.Left
+				nameLbl.Text = t.Name
+				nameLbl.TextColor3 = Color3.fromRGB(255, 232, 110)
+				nameLbl.TextSize = 15
+				nameLbl.Parent = card
+
+				local metaLbl = Instance.new("TextLabel")
+				metaLbl.Size = UDim2.new(0.66, 0, 0, 20)
+				metaLbl.Position = UDim2.new(0, 12, 0, 32)
+				metaLbl.BackgroundTransparency = 1
+				metaLbl.Font = Enum.Font.Code
+				metaLbl.TextXAlignment = Enum.TextXAlignment.Left
+				metaLbl.Text = string.format("CLASS %s | %s (%s)", t.RecommendedClass, trk.ShortName or trk.Name, t.DistanceName)
+				metaLbl.TextColor3 = Color3.fromRGB(145, 210, 255)
+				metaLbl.TextSize = 11
+				metaLbl.Parent = card
+
+				local prizeLbl = Instance.new("TextLabel")
+				prizeLbl.Size = UDim2.new(0.66, 0, 0, 44)
+				prizeLbl.Position = UDim2.new(0, 12, 0, 54)
+				prizeLbl.BackgroundTransparency = 1
+				prizeLbl.Font = Enum.Font.Code
+				prizeLbl.TextXAlignment = Enum.TextXAlignment.Left
+				prizeLbl.TextWrapped = true
+				prizeLbl.Text = string.format("PRIZE: %s\n+ %s", formatMoney(t.PrizePool), t.CrateName)
+				prizeLbl.TextColor3 = Color3.fromRGB(125, 245, 165)
+				prizeLbl.TextSize = 12
+				prizeLbl.Parent = card
+
+				local canAfford = (currentProfile.Cash or 0) >= t.EntryFee
+				local enterBtn = Instance.new("TextButton")
+				enterBtn.Size = UDim2.new(0, 114, 0, 52)
+				enterBtn.Position = UDim2.new(1, -126, 0.5, -26)
+				enterBtn.BackgroundColor3 = if canAfford then Color3.fromRGB(235, 155, 35) else Color3.fromRGB(64, 68, 80)
+				enterBtn.Font = Enum.Font.GothamBlack
+				enterBtn.Text = "ENTER\n" .. formatMoney(t.EntryFee)
+				enterBtn.TextColor3 = if canAfford then Color3.fromRGB(18, 20, 28) else Color3.fromRGB(165, 170, 185)
+				enterBtn.TextSize = 12
+				enterBtn.Parent = card
+				corner(enterBtn, 9)
+				enterBtn.MouseButton1Click:Connect(function()
+					if callbacks.OnStartTournament then
+						callbacks.OnStartTournament(t.Id)
+					end
+				end)
+			end
+			return
+		end
+
+		-----------------------------------------------------------------
+		-- SUB-TAB 3: 6 RACING LEAGUES (30 NAMED OPPONENTS)
+		-----------------------------------------------------------------
+		local lgGrid = Instance.new("Frame")
+		lgGrid.Size = UDim2.new(1, -4, 0, 72)
+		lgGrid.BackgroundTransparency = 1
+		lgGrid.Parent = panelBody
+
+		for idx, lg in ipairs(GameConfig.LEAGUES) do
+			local col = (idx - 1) % 3
+			local row = math.floor((idx - 1) / 3)
+			local isAct = (selectedLeagueId == lg.Id)
+			local lb = Instance.new("TextButton")
+			lb.Size = UDim2.new(0.32, 0, 0, 32)
+			lb.Position = UDim2.new(col * 0.34, 0, 0, row * 36)
+			lb.BackgroundColor3 = if isAct
+				then Color3.fromRGB(lg.BadgeColor[1], lg.BadgeColor[2], lg.BadgeColor[3])
+				else Color3.fromRGB(30, 36, 52)
+			lb.Font = Enum.Font.GothamBlack
+			lb.Text = string.format("%s (%s)", lg.ShortName, lg.ClassRange)
+			lb.TextColor3 = if isAct then Color3.fromRGB(16, 18, 26) else Color3.fromRGB(205, 218, 240)
+			lb.TextSize = 10
+			lb.Parent = lgGrid
+			corner(lb, 7)
+			lb.MouseButton1Click:Connect(function()
+				selectedLeagueId = lg.Id
 				renderActivePanel()
 			end)
 		end
 
-		-- Transmission toggle
-		local transBtn = Instance.new("TextButton")
-		transBtn.Size = UDim2.new(1, -4, 0, 36)
-		transBtn.BackgroundColor3 = Color3.fromRGB(42, 48, 68)
-		transBtn.Font = Enum.Font.GothamBold
-		transBtn.Text = if isAutoTrans then "TRANSMISSION: EASY AUTO" else "TRANSMISSION: MANUAL SHIFT (PCR)"
-		transBtn.TextColor3 = Color3.fromRGB(255, 220, 105)
-		transBtn.TextSize = 13
-		transBtn.Parent = panelBody
-		corner(transBtn, 8)
-		transBtn.MouseButton1Click:Connect(function()
-			isAutoTrans = not isAutoTrans
-			renderActivePanel()
-		end)
-
-		-- Opponent cards
-		for _, opp in ipairs(GameConfig.OPPONENTS) do
+		local leagueOpps = GameConfig.GetOpponentsByLeague(selectedLeagueId)
+		for _, opp in ipairs(leagueOpps) do
+			local carDef = GameConfig.GetCarById(opp.CarId)
 			local card = Instance.new("Frame")
-			card.Size = UDim2.new(1, -4, 0, 96)
+			card.Size = UDim2.new(1, -4, 0, 102)
 			card.BackgroundColor3 = Color3.fromRGB(24, 29, 44)
 			card.Parent = panelBody
 			corner(card, 10)
 			stroke(card, Color3.fromRGB(58, 70, 98), 1.5)
 
 			local nameLbl = Instance.new("TextLabel")
-			nameLbl.Size = UDim2.new(0.62, 0, 0, 26)
-			nameLbl.Position = UDim2.new(0, 12, 0, 8)
+			nameLbl.Size = UDim2.new(0.65, 0, 0, 22)
+			nameLbl.Position = UDim2.new(0, 12, 0, 7)
 			nameLbl.BackgroundTransparency = 1
 			nameLbl.Font = Enum.Font.GothamBlack
 			nameLbl.TextXAlignment = Enum.TextXAlignment.Left
 			nameLbl.Text = opp.Name
 			nameLbl.TextColor3 = Color3.fromRGB(245, 248, 255)
-			nameLbl.TextSize = 17
+			nameLbl.TextSize = 15
 			nameLbl.Parent = card
 
+			local carLbl = Instance.new("TextLabel")
+			carLbl.Size = UDim2.new(0.65, 0, 0, 18)
+			carLbl.Position = UDim2.new(0, 12, 0, 29)
+			carLbl.BackgroundTransparency = 1
+			carLbl.Font = Enum.Font.Code
+			carLbl.TextXAlignment = Enum.TextXAlignment.Left
+			carLbl.Text = string.format("%s | %s (R:%d)", opp.Crew or "Rival", carDef.Name, opp.Rating or 150)
+			carLbl.TextColor3 = Color3.fromRGB(165, 200, 245)
+			carLbl.TextSize = 11
+			carLbl.Parent = card
+
+			local ai = opp.AIProfile or {}
+			local traits = {}
+			if (ai.LaunchSkill or 0) >= 0.92 then
+				table.insert(traits, "PRO LAUNCH")
+			end
+			if (ai.TopEndBias or 1) >= 1.10 then
+				table.insert(traits, "TOP-END")
+			end
+			if (ai.NosTiming or 0) > 0 then
+				table.insert(traits, "NOS")
+			end
+			local traitStr = if #traits > 0 then table.concat(traits, " • ") else "STREET SPEC"
+
 			local diffTag = Instance.new("TextLabel")
-			diffTag.Size = UDim2.new(0, 84, 0, 22)
-			diffTag.Position = UDim2.new(0, 12, 0, 36)
+			diffTag.Size = UDim2.new(0, 180, 0, 18)
+			diffTag.Position = UDim2.new(0, 12, 0, 50)
 			diffTag.BackgroundColor3 = Color3.fromRGB(opp.BadgeColor[1], opp.BadgeColor[2], opp.BadgeColor[3])
 			diffTag.Font = Enum.Font.GothamBlack
-			diffTag.Text = opp.DifficultyLabel
+			diffTag.Text = traitStr
 			diffTag.TextColor3 = Color3.fromRGB(16, 18, 24)
-			diffTag.TextSize = 11
+			diffTag.TextSize = 10
 			diffTag.Parent = card
 			corner(diffTag, 5)
 
 			local distScale = GameConfig.TRACK.DISTANCE_REWARD_SCALE[selectedDistance] or 1.0
 			local estTargetET = CarPhysics.ComputeOpponentTargetET(opp.TargetQuarterET, selectedDistance, activeTrack)
-			local etText = string.format("TARGET: ~%.2fs", estTargetET)
 			local infoLbl = Instance.new("TextLabel")
-			infoLbl.Size = UDim2.new(0.62, 0, 0, 24)
-			infoLbl.Position = UDim2.new(0, 12, 0, 64)
+			infoLbl.Size = UDim2.new(0.65, 0, 0, 22)
+			infoLbl.Position = UDim2.new(0, 12, 0, 73)
 			infoLbl.BackgroundTransparency = 1
 			infoLbl.Font = Enum.Font.Code
 			infoLbl.TextXAlignment = Enum.TextXAlignment.Left
-			infoLbl.Text = string.format("%s  |  WIN %s", etText, formatMoney(math.floor(opp.Reward * distScale)))
+			infoLbl.Text = string.format("~%.2fs  |  WIN %s", estTargetET, formatMoney(math.floor(opp.Reward * distScale)))
 			infoLbl.TextColor3 = Color3.fromRGB(130, 235, 165)
-			infoLbl.TextSize = 13
+			infoLbl.TextSize = 12
 			infoLbl.Parent = card
 
 			local goBtn = Instance.new("TextButton")
-			goBtn.Size = UDim2.new(0, 108, 0, 52)
-			goBtn.Position = UDim2.new(1, -120, 0.5, -26)
+			goBtn.Size = UDim2.new(0, 106, 0, 52)
+			goBtn.Position = UDim2.new(1, -118, 0.5, -26)
 			goBtn.BackgroundColor3 = Color3.fromRGB(45, 185, 95)
 			goBtn.Font = Enum.Font.GothamBlack
 			goBtn.Text = "RACE!"
 			goBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-			goBtn.TextSize = 18
+			goBtn.TextSize = 17
 			goBtn.Parent = card
 			corner(goBtn, 9)
 			goBtn.MouseButton1Click:Connect(function()
@@ -1327,6 +1843,20 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 		gui.Enabled = visible
 		if not visible then
 			dynoCard.Visible = false
+			bracketBackdrop.Visible = false
+		end
+	end
+
+	function api.SetTournamentState(bracket: any?, openModal: boolean?)
+		activeTournament = bracket
+		if openModal and bracket then
+			renderBracketModal()
+			bracketBackdrop.Visible = true
+		elseif bracketBackdrop.Visible then
+			renderBracketModal()
+		end
+		if panel.Visible and activeTab == "RACE" then
+			renderActivePanel()
 		end
 	end
 
@@ -1359,10 +1889,11 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 		local best14 = if (profile.Stats.BestQuarterET or 99) < 90
 			then string.format("%.3fs", profile.Stats.BestQuarterET)
 			else "--"
+		local cups = profile.Stats.TournamentsWon or 0
 		subStatsLbl.Text = string.format(
-			"WINS: %d  |  LOSSES: %d  |  BEST 1/4: %s  |  TOP: %.0f MPH",
+			"WINS: %d  |  CUPS: %d  |  BEST 1/4: %s  |  TOP: %.0f MPH",
 			profile.Stats.Wins or 0,
-			profile.Stats.Losses or 0,
+			cups,
 			best14,
 			profile.Stats.BestTrapMPH or 0
 		)

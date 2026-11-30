@@ -39,6 +39,8 @@ GameConfig.LIVERIES = CosmeticsData.LIVERIES
 GameConfig.UNDERGLOW_COLORS = CosmeticsData.UNDERGLOW_COLORS
 GameConfig.TIRE_LETTERING = CosmeticsData.TIRE_LETTERING
 GameConfig.OPPONENTS = OpponentsData.LIST
+GameConfig.LEAGUES = OpponentsData.LEAGUES
+GameConfig.TOURNAMENTS = OpponentsData.TOURNAMENTS
 GameConfig.STORY_CHAPTERS = StoryData.CHAPTERS
 GameConfig.SOUND_IDS = AudioData.SOUND_IDS
 
@@ -78,6 +80,18 @@ end
 
 function GameConfig.GetOpponentById(oppId: string): any
 	return OpponentsData.GetById(oppId)
+end
+
+function GameConfig.GetOpponentsByLeague(leagueId: string): { any }
+	return OpponentsData.GetByLeague(leagueId)
+end
+
+function GameConfig.FindLeagueById(leagueId: string): any?
+	return OpponentsData.FindLeagueById(leagueId)
+end
+
+function GameConfig.FindTournamentById(tourneyId: string): any?
+	return OpponentsData.FindTournamentById(tourneyId)
 end
 
 function GameConfig.FindTrackById(trackId: string): any?
@@ -182,8 +196,11 @@ function GameConfig.CreateDefaultProfile(): any
 		Stats = {
 			Wins = 0,
 			Losses = 0,
+			TournamentsWon = 0,
 			BestQuarterET = 99.999,
 			BestEighthET = 99.999,
+			BestHalfET = 99.999,
+			BestMileET = 99.999,
 			BestTrapMPH = 0,
 		},
 		Story = {

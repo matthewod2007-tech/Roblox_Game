@@ -13,6 +13,7 @@ local GameConfig = require(Modules:WaitForChild("GameConfig"))
 local CarPhysics = require(Modules:WaitForChild("CarPhysics"))
 local ProfileService = require(script.Parent:WaitForChild("ProfileService"))
 local ShopService = require(script.Parent:WaitForChild("ShopService"))
+local TournamentService = require(script.Parent:WaitForChild("TournamentService"))
 
 local lastRaceTime: { [number]: number } = {}
 
@@ -54,6 +55,7 @@ Players.PlayerAdded:Connect(function(player)
 end)
 
 Players.PlayerRemoving:Connect(function(player)
+	TournamentService.ClearPlayer(player)
 	ProfileService.ReleaseProfile(player)
 	lastRaceTime[player.UserId] = nil
 end)
@@ -113,10 +115,25 @@ UpdateTuning.OnServerInvoke = function(player, tuning)
 	return ShopService.UpdateTuning(player, tuning)
 end
 
+local StartTournament = Remotes:WaitForChild("StartTournament") :: RemoteFunction
+StartTournament.OnServerInvoke = function(player, tournamentId)
+	return TournamentService.StartTournament(player, tournamentId)
+end
+
+local GetTournamentState = Remotes:WaitForChild("GetTournamentState") :: RemoteFunction
+GetTournamentState.OnServerInvoke = function(player)
+	return TournamentService.GetState(player)
+end
+
+local AbandonTournament = Remotes:WaitForChild("AbandonTournament") :: RemoteFunction
+AbandonTournament.OnServerInvoke = function(player)
+	return TournamentService.AbandonTournament(player)
+end
+
 local SubmitRaceResult = Remotes:WaitForChild("SubmitRaceResult") :: RemoteFunction
 SubmitRaceResult.OnServerInvoke = function(player, payload: any)
 	local now = os.clock()
-	if lastRaceTime[player.UserId] and (now - lastRaceTime[player.UserId]) < 3.0 then
+	if lastRaceTime[player.UserId] and (now - lastRaceTime[player.UserId]) < 2.5 then
 		return { Success = false, Message = "Race cooldown." }
 	end
 	lastRaceTime[player.UserId] = now
@@ -126,12 +143,27 @@ SubmitRaceResult.OnServerInvoke = function(player, payload: any)
 	end
 
 	local profile, slot = ProfileService.GetActiveSlot(player)
+	local raceMode = tostring(payload.RaceMode or "STANDARD")
+	local isTournament = (raceMode == "TOURNAMENT")
+	local isQuickRace = (raceMode == "QUICK_RACE")
+
 	local opp = GameConfig.GetOpponentById(tostring(payload.OpponentId or "rookie"))
 	local track = GameConfig.GetTrackById(tostring(payload.TrackId or "alpine_highway"))
 	local rawDist = tostring(payload.DistanceName or "1/4 Mile")
 	local distName = if GameConfig.TRACK.DISTANCES[rawDist] then rawDist else GameConfig.GetTrackDefaultDistance(track.Id)
-	local distFt = GameConfig.TRACK.DISTANCES[distName] or 1320
 
+	-- If tournament heat, enforce server-authoritative track, distance, and bracket opponent!
+	if isTournament then
+		local heat, bracket = TournamentService.GetCurrentPlayerHeat(player)
+		if not heat or not bracket or not heat.B then
+			return { Success = false, Message = "No active tournament heat." }
+		end
+		track = GameConfig.GetTrackById(bracket.TrackId)
+		distName = bracket.DistanceName
+		opp = GameConfig.GetOpponentById(tostring(heat.B.OpponentId or "rookie"))
+	end
+
+	local distFt = GameConfig.TRACK.DISTANCES[distName] or 1320
 	local playerET = tonumber(payload.PlayerET) or 99
 	local oppET = tonumber(payload.OpponentET) or CarPhysics.ComputeOpponentTargetET(opp.TargetQuarterET, distName, track)
 	local trapMPH = math.clamp(tonumber(payload.TrapMPH) or 0, 0, 480)
@@ -147,16 +179,30 @@ SubmitRaceResult.OnServerInvoke = function(player, payload: any)
 
 	local won = (not falseStart) and (playerET <= oppET)
 	local distScale = GameConfig.TRACK.DISTANCE_REWARD_SCALE[distName] or 1.0
-	local baseReward = math.floor(opp.Reward * distScale)
 	local shiftBonus = perfectShifts * 120
 	local totalReward = 0
+	local tournamentOutcome: any = nil
+
+	if isTournament then
+		tournamentOutcome = TournamentService.RecordHeatResult(player, won, playerET, oppET)
+		if tournamentOutcome then
+			totalReward = (tournamentOutcome.TournamentPayout or 0) + (if won then shiftBonus else math.floor(shiftBonus * 0.5))
+		end
+	else
+		local rawBase = if isQuickRace
+			then math.max(1200, math.floor((stats.Rating ^ 1.38) * 2.15 / 50 + 0.5) * 50)
+			else opp.Reward
+		local baseReward = math.floor(rawBase * distScale)
+		if won then
+			totalReward = baseReward + shiftBonus
+		else
+			totalReward = math.floor(baseReward * 0.25) + math.floor(shiftBonus * 0.5)
+		end
+	end
 
 	if won then
-		totalReward = baseReward + shiftBonus
 		profile.Stats.Wins = (profile.Stats.Wins or 0) + 1
 	else
-		-- Participation / tuning cash even on loss so player can always upgrade
-		totalReward = math.floor(baseReward * 0.25) + math.floor(shiftBonus * 0.5)
 		profile.Stats.Losses = (profile.Stats.Losses or 0) + 1
 	end
 
@@ -219,6 +265,7 @@ SubmitRaceResult.OnServerInvoke = function(player, payload: any)
 		Reward = totalReward,
 		ShiftBonus = shiftBonus,
 		NewRecord = newRecord,
+		TournamentOutcome = tournamentOutcome,
 		Profile = ProfileService.DeepCopy(profile),
 	}
 end

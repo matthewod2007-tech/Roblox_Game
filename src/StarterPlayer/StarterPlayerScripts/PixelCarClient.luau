@@ -33,6 +33,9 @@ local SellCar = Remotes:WaitForChild("SellCar") :: RemoteFunction
 local UpdateCosmetics = Remotes:WaitForChild("UpdateCosmetics") :: RemoteFunction
 local UpdateTuning = Remotes:WaitForChild("UpdateTuning") :: RemoteFunction
 local SubmitRaceResult = Remotes:WaitForChild("SubmitRaceResult") :: RemoteFunction
+local StartTournament = Remotes:WaitForChild("StartTournament") :: RemoteFunction
+local GetTournamentState = Remotes:WaitForChild("GetTournamentState") :: RemoteFunction
+local AbandonTournament = Remotes:WaitForChild("AbandonTournament") :: RemoteFunction
 
 ---------------------------------------------------------------------
 -- CLIENT STATE
@@ -47,6 +50,7 @@ local mode: "GARAGE" | "DYNO" | "BURNOUT" | "STAGING" | "RACING" | "FINISHED" = 
 local profile: any = GameConfig.CreateDefaultProfile()
 local stats = CarPhysics.ComputeStats(profile)
 local activeTrack: any = GameConfig.GetTrackById("alpine_highway")
+local activeTournament: any = nil
 
 -- Dedicated local folder for spawned 3D cars
 local localCarsFolder = Instance.new("Folder")
@@ -69,8 +73,10 @@ local camShake = 0
 
 -- Race runtime state
 local raceSession = {
+	RaceMode = "STANDARD" :: "STANDARD" | "QUICK_RACE" | "TOURNAMENT",
 	Track = GameConfig.GetTrackById("alpine_highway"),
 	Opponent = GameConfig.OPPONENTS[1],
+	AIPlan = nil :: CarPhysics.AIRacePlan?,
 	DistanceName = "1/4 Mile",
 	TargetDistFt = 1320,
 	IsAuto = false,
@@ -91,6 +97,8 @@ local raceSession = {
 	AIWheelAngle = 0,
 	AIDistFt = 0,
 	AISpeedFtSec = 0,
+	AINosActive = false,
+	AIWheelspin = 0,
 	BackfireTimer = 0,
 	PitchDeg = 0,
 	LastTreeStage = 0,
@@ -149,9 +157,14 @@ local function spawnAICar(opp: any)
 		Paint = opp.Paint,
 		RimColor = opp.RimColor,
 		Spoiler = opp.Spoiler,
-		RideHeight = -0.15,
-		TurboVisual = if opp.Id == "boss" or opp.Id == "dragking" then "Blower" else "Intercooler",
-		TireVisual = if opp.Id == "boss" then "ProSlick" else "Slick",
+		RideHeight = -0.18,
+		Livery = opp.Livery or "none",
+		UnderglowEnabled = opp.UnderglowEnabled == true,
+		UnderglowColor = opp.UnderglowColor,
+		TireLettering = opp.TireLettering or "none",
+		TurboVisual = opp.TurboVisual or (if opp.Id == "boss" or opp.Id == "dragking" then "Blower" else "Intercooler"),
+		TireVisual = opp.TireVisual or (if opp.Id == "boss" then "ProSlick" else "Slick"),
+		ExhaustFlameScale = if (opp.Rating or 150) >= 600 then 1.65 elseif (opp.Rating or 150) >= 300 then 1.35 else 1.1,
 	}, localCarsFolder)
 	aiRig:UpdatePose(0, ROAD_Y, GameConfig.TRACK.LANE_AI_Z, 0, 0)
 end
@@ -238,17 +251,26 @@ local function loadTrackBiome(trackId: string)
 	end
 end
 
-local function startRace(opponentId: string, trackId: string, distanceName: string, isAuto: boolean)
+local function startRaceWithOpponent(
+	opp: any,
+	trackId: string,
+	distanceName: string,
+	isAuto: boolean,
+	raceMode: ("STANDARD" | "QUICK_RACE" | "TOURNAMENT")
+)
 	loadTrackBiome(trackId)
-	local opp = GameConfig.GetOpponentById(opponentId)
 	local validDist = if GameConfig.TrackSupportsDistance(activeTrack.Id, distanceName)
 		then distanceName
 		else GameConfig.GetTrackDefaultDistance(activeTrack.Id)
 	local distFt = GameConfig.TRACK.DISTANCES[validDist] or 1320
 
 	stats = CarPhysics.ComputeStats(profile)
+	local aiPlan = CarPhysics.CreateAIRacePlan(opp, validDist, activeTrack)
+
+	raceSession.RaceMode = raceMode
 	raceSession.Track = activeTrack
 	raceSession.Opponent = opp
+	raceSession.AIPlan = aiPlan
 	raceSession.DistanceName = validDist
 	raceSession.TargetDistFt = distFt
 	raceSession.IsAuto = isAuto
@@ -268,14 +290,13 @@ local function startRace(opponentId: string, trackId: string, distanceName: stri
 	raceSession.AIWheelAngle = 0
 	raceSession.AIDistFt = 0
 	raceSession.AISpeedFtSec = 0
+	raceSession.AINosActive = false
+	raceSession.AIWheelspin = 0
 	raceSession.BackfireTimer = 0
 	raceSession.PitchDeg = 0
 	raceSession.LastTreeStage = 0
+	raceSession.OpponentET = aiPlan.FinishET
 	raceSession.Sim = CarPhysics.CreateSimState(stats)
-
-	-- Compute opponent finish time calibrated for the selected track & distance!
-	local jitter = (math.random() - 0.5) * 0.24
-	raceSession.OpponentET = CarPhysics.ComputeOpponentTargetET(opp.TargetQuarterET, validDist, activeTrack) + jitter
 
 	mode = "BURNOUT"
 	keyGas = false
@@ -285,10 +306,20 @@ local function startRace(opponentId: string, trackId: string, distanceName: stri
 
 	garageUi.SetVisible(false)
 	raceHud.SetVisible(true)
-	raceHud.ConfigureRace(validDist, isAuto, stats.NosDuration > 0, activeTrack.ShortName or activeTrack.Name)
+	local headerTag = activeTrack.ShortName or activeTrack.Name
+	if raceMode == "TOURNAMENT" and activeTournament then
+		local rNames = { "QF", "SF", "FINALS" }
+		headerTag = (rNames[activeTournament.CurrentRound] or "CUP") .. " • " .. headerTag
+	elseif raceMode == "QUICK_RACE" then
+		headerTag = "MATCH • " .. headerTag
+	end
+	raceHud.ConfigureRace(validDist, isAuto, stats.NosDuration > 0, headerTag)
 	raceHud.SetBurnoutVisible(true)
 	raceHud.UpdateBurnout(raceSession.Sim.TireTemp, BURNOUT_MAX_TIME)
-	raceHud.ShowCallout("BURNOUT BOX: HOLD [W] TO WARM TIRES (85-100%) — [E] TO STAGE!", Color3.fromRGB(255, 200, 75))
+	raceHud.ShowCallout(
+		string.format("VS %s — HOLD [W] FOR BURNOUT, [E] TO STAGE!", string.upper(opp.Name)),
+		Color3.fromRGB(255, 200, 75)
+	)
 
 	if not playerRig then
 		rebuildPlayerCar()
@@ -299,9 +330,43 @@ local function startRace(opponentId: string, trackId: string, distanceName: stri
 	end
 	spawnAICar(opp)
 
-	-- Snap camera to burnout box / start line area
 	camPos = Vector3.new(-6, 22.5, 54)
 	camLook = Vector3.new(-4, 0.5, 1.2)
+end
+
+local function startRace(opponentId: string, trackId: string, distanceName: string, isAuto: boolean)
+	local opp = GameConfig.GetOpponentById(opponentId)
+	startRaceWithOpponent(opp, trackId, distanceName, isAuto, "STANDARD")
+end
+
+local function startQuickRace(trackId: string, distanceName: string, isAuto: boolean)
+	stats = CarPhysics.ComputeStats(profile)
+	local matchedOpp = CarPhysics.GenerateQuickRaceOpponent(stats)
+	startRaceWithOpponent(matchedOpp, trackId, distanceName, isAuto, "QUICK_RACE")
+end
+
+local function startTournamentHeat(isAuto: boolean)
+	if not activeTournament or activeTournament.Status ~= "ACTIVE" then
+		garageUi.ShowToast("No active tournament heat!", true)
+		return
+	end
+	local roundList = activeTournament.Rounds[activeTournament.CurrentRound]
+	if not roundList then
+		return
+	end
+	local playerHeat: any = nil
+	for _, h in ipairs(roundList) do
+		if h.IsPlayerHeat then
+			playerHeat = h
+			break
+		end
+	end
+	if not playerHeat or not playerHeat.B then
+		garageUi.ShowToast("Bracket matchup not ready.", true)
+		return
+	end
+	local opp = GameConfig.GetOpponentById(tostring(playerHeat.B.OpponentId or "rookie"))
+	startRaceWithOpponent(opp, activeTournament.TrackId, activeTournament.DistanceName, isAuto, "TOURNAMENT")
 end
 
 local function finishRace(falseStart: boolean)
@@ -327,6 +392,7 @@ local function finishRace(falseStart: boolean)
 	task.spawn(function()
 		local ok, res = pcall(function()
 			return SubmitRaceResult:InvokeServer({
+				RaceMode = raceSession.RaceMode,
 				TrackId = raceSession.Track.Id,
 				OpponentId = raceSession.Opponent.Id,
 				DistanceName = raceSession.DistanceName,
@@ -341,6 +407,28 @@ local function finishRace(falseStart: boolean)
 		if ok and res and res.Success then
 			profile = res.Profile
 			garageUi.UpdateProfile(profile)
+
+			local tBanner: string? = nil
+			local crateLabel: string? = nil
+			local primaryText = "RACE AGAIN"
+			if res.TournamentOutcome then
+				local tout = res.TournamentOutcome
+				activeTournament = tout.Tournament
+				garageUi.SetTournamentState(activeTournament, false)
+				tBanner = tout.StatusMessage
+				if tout.CrateReward then
+					crateLabel = tout.CrateReward.Label
+					SoundController.PlayCashRegister()
+				end
+				if activeTournament and activeTournament.Status == "ACTIVE" then
+					primaryText = "VIEW BRACKET"
+				else
+					primaryText = "BRACKET RESULTS"
+				end
+			elseif raceSession.RaceMode == "QUICK_RACE" then
+				primaryText = "NEXT MATCH"
+			end
+
 			raceHud.ShowResults({
 				Won = res.Won,
 				FalseStart = falseStart,
@@ -356,6 +444,9 @@ local function finishRace(falseStart: boolean)
 				Reward = res.Reward,
 				ShiftBonus = res.ShiftBonus,
 				NewRecord = res.NewRecord,
+				TournamentBanner = tBanner,
+				CrateLabel = crateLabel,
+				PrimaryButtonText = primaryText,
 			})
 		else
 			-- Fallback local slip if remote timed out
@@ -485,7 +576,16 @@ raceHud = RaceHUD.Create(playerGui, {
 		stageFromBurnout()
 	end,
 	OnRaceAgain = function()
-		startRace(raceSession.Opponent.Id, raceSession.Track.Id, raceSession.DistanceName, raceSession.IsAuto)
+		if raceSession.RaceMode == "TOURNAMENT" then
+			enterGarage()
+			if activeTournament then
+				garageUi.SetTournamentState(activeTournament, true)
+			end
+		elseif raceSession.RaceMode == "QUICK_RACE" then
+			startQuickRace(raceSession.Track.Id, raceSession.DistanceName, raceSession.IsAuto)
+		else
+			startRace(raceSession.Opponent.Id, raceSession.Track.Id, raceSession.DistanceName, raceSession.IsAuto)
+		end
 	end,
 	OnReturnGarage = function()
 		enterGarage()
@@ -495,6 +595,50 @@ raceHud = RaceHUD.Create(playerGui, {
 garageUi = GarageUI.Create(playerGui, {
 	OnStartRace = function(oppId, trackId, distName, isAuto)
 		startRace(oppId, trackId, distName, isAuto)
+	end,
+	OnStartQuickRace = function(trackId, distName, isAuto)
+		startQuickRace(trackId, distName, isAuto)
+	end,
+	OnStartTournament = function(tournamentId)
+		task.spawn(function()
+			local ok, res = pcall(function()
+				return StartTournament:InvokeServer(tournamentId)
+			end)
+			if ok and res then
+				if res.Success and res.Tournament then
+					if res.Profile then
+						profile = res.Profile
+						garageUi.UpdateProfile(profile)
+					end
+					activeTournament = res.Tournament
+					loadTrackBiome(activeTournament.TrackId)
+					SoundController.PlayCashRegister()
+					garageUi.ShowToast(res.Message or "Entered tournament!", false)
+					garageUi.SetTournamentState(activeTournament, true)
+				else
+					if res.Tournament then
+						activeTournament = res.Tournament
+						garageUi.SetTournamentState(activeTournament, true)
+					end
+					garageUi.ShowToast(res.Message or "Cannot enter tournament.", true)
+				end
+			end
+		end)
+	end,
+	OnRaceTournamentHeat = function(isAuto)
+		startTournamentHeat(isAuto)
+	end,
+	OnAbandonTournament = function()
+		task.spawn(function()
+			local ok, res = pcall(function()
+				return AbandonTournament:InvokeServer()
+			end)
+			if ok and res and res.Success then
+				activeTournament = nil
+				garageUi.SetTournamentState(nil, false)
+				garageUi.ShowToast(res.Message or "Abandoned bracket.", false)
+			end
+		end)
 	end,
 	OnSelectTrack = function(trackId)
 		loadTrackBiome(trackId)
@@ -850,10 +994,17 @@ RunService.RenderStepped:Connect(function(dt)
 			raceSession.TrapMPH = speedMPH
 		end
 
-		-- Update AI opponent position cleanly along its target ET curve for the active distance
-		local aiDist, aiSpeed = CarPhysics.ComputeAIDistance(raceSession.ElapsedTime, raceSession.OpponentET, raceSession.TargetDistFt)
+		-- Update AI opponent position along its realistic AIProfile curve (RT, Launch vs Top-End, NOS surge!)
+		local aiDist, aiSpeed, aiNos, aiSpin = 0, 0, false, 0
+		if raceSession.AIPlan then
+			aiDist, aiSpeed, aiNos, aiSpin = CarPhysics.EvaluateAIAtTime(raceSession.AIPlan, raceSession.ElapsedTime)
+		else
+			aiDist, aiSpeed = CarPhysics.ComputeAIDistance(raceSession.ElapsedTime, raceSession.OpponentET, raceSession.TargetDistFt)
+		end
 		raceSession.AIDistFt = aiDist
 		raceSession.AISpeedFtSec = aiSpeed
+		raceSession.AINosActive = aiNos
+		raceSession.AIWheelspin = aiSpin
 
 		-- Advance wheel rotations & launch squat pitch
 		local pWheelRad = playerRig and playerRig.WheelRadius or 1.5
@@ -862,6 +1013,9 @@ RunService.RenderStepped:Connect(function(dt)
 			raceSession.PlayerWheelAngle += sim.Wheelspin * 26 * clampedDt
 		end
 		raceSession.AIWheelAngle += (aiSpeed / 1.5) * clampedDt
+		if aiSpin > 0.1 then
+			raceSession.AIWheelAngle += aiSpin * 20 * clampedDt
+		end
 
 		local targetPitch = 0
 		if sim.Gear >= 1 and throttle > 0.5 then
@@ -878,9 +1032,9 @@ RunService.RenderStepped:Connect(function(dt)
 			playerRig:SetEffects(sim.Wheelspin, sim.RevLimiterHit or raceSession.BackfireTimer > 0, sim.NosActive, false)
 		end
 		if aiRig then
-			local aiSquat = if raceSession.ElapsedTime < 2.0 then 2.6 else 1.0
+			local aiSquat = if aiSpeed < 5 then 0 elseif aiNos then 3.2 elseif aiSpin > 0.15 then 2.8 else 1.1
 			aiRig:UpdatePose(aiDist, ROAD_Y, GameConfig.TRACK.LANE_AI_Z, aiSquat, raceSession.AIWheelAngle)
-			aiRig:SetEffects(if raceSession.ElapsedTime < 0.9 then 0.5 else 0, false, false, false)
+			aiRig:SetEffects(aiSpin, false, aiNos, false)
 		end
 
 		-- Check Finish Line!
@@ -955,6 +1109,13 @@ task.spawn(function()
 	end)
 	if ok and type(data) == "table" then
 		profile = data
+	end
+	local tOk, tData = pcall(function()
+		return GetTournamentState:InvokeServer()
+	end)
+	if tOk and type(tData) == "table" then
+		activeTournament = tData
+		garageUi.SetTournamentState(activeTournament, false)
 	end
 	rebuildPlayerCar()
 	enterGarage()

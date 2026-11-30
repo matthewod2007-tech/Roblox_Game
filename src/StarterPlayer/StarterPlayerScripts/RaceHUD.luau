@@ -444,8 +444,8 @@ function RaceHUD.Create(playerGui: PlayerGui, callbacks: RaceHUDCallbacks)
 	resultsBackdrop.Parent = gui
 
 	local slip = Instance.new("Frame")
-	slip.Size = UDim2.new(0, 440, 0, 410)
-	slip.Position = UDim2.new(0.5, -220, 0.5, -205)
+	slip.Size = UDim2.new(0, 456, 0, 448)
+	slip.Position = UDim2.new(0.5, -228, 0.5, -224)
 	slip.BackgroundColor3 = Color3.fromRGB(18, 22, 32)
 	slip.ZIndex = 21
 	slip.Parent = resultsBackdrop
@@ -477,14 +477,14 @@ function RaceHUD.Create(playerGui: PlayerGui, callbacks: RaceHUDCallbacks)
 	corner(recordBadge, 6)
 
 	local slipText = Instance.new("TextLabel")
-	slipText.Size = UDim2.new(1, -48, 0, 210)
-	slipText.Position = UDim2.new(0, 24, 0, 102)
+	slipText.Size = UDim2.new(1, -48, 0, 248)
+	slipText.Position = UDim2.new(0, 24, 0, 100)
 	slipText.BackgroundColor3 = Color3.fromRGB(12, 15, 22)
 	slipText.Font = Enum.Font.Code
 	slipText.TextXAlignment = Enum.TextXAlignment.Left
 	slipText.TextYAlignment = Enum.TextYAlignment.Top
 	slipText.TextColor3 = Color3.fromRGB(225, 232, 245)
-	slipText.TextSize = 17
+	slipText.TextSize = 15
 	slipText.Text = ""
 	slipText.ZIndex = 22
 	slipText.Parent = slip
@@ -681,6 +681,9 @@ function RaceHUD.Create(playerGui: PlayerGui, callbacks: RaceHUDCallbacks)
 		Reward: number,
 		ShiftBonus: number,
 		NewRecord: boolean,
+		TournamentBanner: string?,
+		CrateLabel: string?,
+		PrimaryButtonText: string?,
 	})
 		resultsBackdrop.Visible = true
 		if res.FalseStart then
@@ -694,7 +697,21 @@ function RaceHUD.Create(playerGui: PlayerGui, callbacks: RaceHUDCallbacks)
 			resultBanner.TextColor3 = Color3.fromRGB(255, 115, 75)
 		end
 
-		recordBadge.Visible = res.NewRecord == true
+		raceAgainBtn.Text = res.PrimaryButtonText or "RACE AGAIN"
+
+		if res.TournamentBanner and res.TournamentBanner ~= "" then
+			recordBadge.Visible = true
+			recordBadge.Text = res.TournamentBanner
+			recordBadge.Size = UDim2.new(0, 380, 0, 24)
+			recordBadge.Position = UDim2.new(0.5, -190, 0, 66)
+		elseif res.NewRecord == true then
+			recordBadge.Visible = true
+			recordBadge.Text = "NEW PERSONAL BEST!"
+			recordBadge.Size = UDim2.new(0, 220, 0, 24)
+			recordBadge.Position = UDim2.new(0.5, -110, 0, 66)
+		else
+			recordBadge.Visible = false
+		end
 
 		local lines = {
 			string.format("TRACK:          %s", res.TrackName or "Alpine Frost Highway"),
@@ -707,9 +724,12 @@ function RaceHUD.Create(playerGui: PlayerGui, callbacks: RaceHUDCallbacks)
 			string.format("60 FT SPLIT:    %.3fs", res.SixtyFt),
 			string.format("TRAP SPEED:     %.1f MPH", res.TrapMPH),
 			string.format("PERFECT SHIFTS: %d (+$%d)", res.PerfectShifts, res.ShiftBonus),
-			"--------------------------------------",
-			string.format("CASH EARNED:    +$%d", res.Reward),
 		}
+		if res.CrateLabel and res.CrateLabel ~= "" then
+			table.insert(lines, "CRATE BONUS:    " .. res.CrateLabel)
+		end
+		table.insert(lines, "--------------------------------------")
+		table.insert(lines, string.format("CASH EARNED:    +$%d", res.Reward))
 		slipText.Text = table.concat(lines, "\n")
 	end
 
