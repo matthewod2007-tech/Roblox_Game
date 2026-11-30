@@ -24,9 +24,11 @@ export type CarStats = {
 	ClassLetter: string,
 }
 
-function CarPhysics.ComputeStats(profile: any): CarStats
-	local car = GameConfig.GetCarById(profile.SelectedCar or "civic_92")
-	local eq = profile.Equipped or {}
+function CarPhysics.ComputeStats(profile: any, carId: string?): CarStats
+	local targetCarId = carId or (if type(profile) == "table" then profile.SelectedCar else nil) or "civic_92"
+	local car = GameConfig.GetCarById(targetCarId)
+	local slot = GameConfig.GetCarSlot(profile, targetCarId)
+	local eq = slot.Equipped or {}
 
 	local eng = GameConfig.GetUpgrade("Engine", eq.Engine or "eng_0")
 	local trb = GameConfig.GetUpgrade("Turbo", eq.Turbo or "trb_0")

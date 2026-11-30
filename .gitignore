@@ -1,0 +1,22 @@
+# Roblox Studio generated place & model artifacts
+*.rbxl
+*.rbxlx
+*.rbxl.lock
+*.rbxlx.lock
+*.rbxm
+*.rbxmx
+AutoSaves/
+*.autosave*
+
+# Python & script caches
+__pycache__/
+*.py[cod]
+
+# OS & editor temp files
+.DS_Store
+Thumbs.db
+desktop.ini
+*.tmp
+*.bak
+*.log
+.env

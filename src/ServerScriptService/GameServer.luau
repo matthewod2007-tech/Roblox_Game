@@ -4,7 +4,6 @@
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local DataStoreService = game:GetService("DataStoreService")
 local RunService = game:GetService("RunService")
 
 local Modules = ReplicatedStorage:WaitForChild("Modules")
@@ -12,21 +11,9 @@ local Remotes = ReplicatedStorage:WaitForChild("Remotes")
 
 local GameConfig = require(Modules:WaitForChild("GameConfig"))
 local CarPhysics = require(Modules:WaitForChild("CarPhysics"))
+local ProfileService = require(script.Parent:WaitForChild("ProfileService"))
+local ShopService = require(script.Parent:WaitForChild("ShopService"))
 
--- Safe DataStore initialization (works cleanly in Studio even if API Services are disabled)
-local profileStore: DataStore? = nil
-do
-	local ok, store = pcall(function()
-		return DataStoreService:GetDataStore("PixelDragRacer_Profile_v1")
-	end)
-	if ok then
-		profileStore = store
-	else
-		warn("[PixelDragRacer] DataStore unavailable (running in local Studio mode without API access). Progress lasts for this session.")
-	end
-end
-
-local playerProfiles: { [number]: any } = {}
 local lastRaceTime: { [number]: number } = {}
 
 ---------------------------------------------------------------------
@@ -271,90 +258,10 @@ end
 buildScenicBackdrop()
 
 ---------------------------------------------------------------------
--- PROFILE MANAGEMENT & LEADERSTATS
+-- PLAYER LIFECYCLE
 ---------------------------------------------------------------------
-local function deepCopy(t: any): any
-	if type(t) ~= "table" then
-		return t
-	end
-	local copy = {}
-	for k, v in pairs(t) do
-		copy[k] = deepCopy(v)
-	end
-	return copy
-end
-
-local function reconcileProfile(saved: any): any
-	local def = GameConfig.CreateDefaultProfile()
-	if type(saved) ~= "table" then
-		return def
-	end
-	for k, v in pairs(def) do
-		if saved[k] == nil then
-			saved[k] = deepCopy(v)
-		elseif type(v) == "table" and type(saved[k]) == "table" then
-			for sk, sv in pairs(v) do
-				if saved[k][sk] == nil then
-					saved[k][sk] = deepCopy(sv)
-				end
-			end
-		end
-	end
-	return saved
-end
-
-local function updateLeaderstats(player: Player, profile: any)
-	local ls = player:FindFirstChild("leaderstats")
-	if not ls then
-		ls = Instance.new("Folder")
-		ls.Name = "leaderstats"
-		ls.Parent = player
-
-		local cashVal = Instance.new("IntValue")
-		cashVal.Name = "Cash"
-		cashVal.Parent = ls
-
-		local winsVal = Instance.new("IntValue")
-		winsVal.Name = "Wins"
-		winsVal.Parent = ls
-
-		local bestVal = Instance.new("StringValue")
-		bestVal.Name = "Best 1/4"
-		bestVal.Parent = ls
-	end
-
-	(ls:FindFirstChild("Cash") :: IntValue).Value = math.floor(profile.Cash or 0)
-	;(ls:FindFirstChild("Wins") :: IntValue).Value = math.floor(profile.Stats.Wins or 0)
-	local bestET = profile.Stats.BestQuarterET or 99.999
-	;(ls:FindFirstChild("Best 1/4") :: StringValue).Value = if bestET < 90 then string.format("%.3fs", bestET) else "--"
-end
-
-local function loadProfile(player: Player)
-	local profile = GameConfig.CreateDefaultProfile()
-	if profileStore then
-		local ok, data = pcall(function()
-			return profileStore:GetAsync("u_" .. tostring(player.UserId))
-		end)
-		if ok and data then
-			profile = reconcileProfile(data)
-		end
-	end
-	playerProfiles[player.UserId] = profile
-	updateLeaderstats(player, profile)
-end
-
-local function saveProfile(player: Player)
-	local profile = playerProfiles[player.UserId]
-	if not profile or not profileStore then
-		return
-	end
-	pcall(function()
-		profileStore:SetAsync("u_" .. tostring(player.UserId), profile)
-	end)
-end
-
 Players.PlayerAdded:Connect(function(player)
-	loadProfile(player)
+	ProfileService.LoadProfile(player)
 
 	player.CharacterAdded:Connect(function(char)
 		task.defer(function()
@@ -368,8 +275,7 @@ Players.PlayerAdded:Connect(function(player)
 end)
 
 Players.PlayerRemoving:Connect(function(player)
-	saveProfile(player)
-	playerProfiles[player.UserId] = nil
+	ProfileService.ReleaseProfile(player)
 	lastRaceTime[player.UserId] = nil
 end)
 
@@ -377,149 +283,50 @@ game:BindToClose(function()
 	if RunService:IsStudio() then
 		return
 	end
-	for _, player in ipairs(Players:GetPlayers()) do
-		saveProfile(player)
-	end
+	ProfileService.SaveAll()
 end)
 
 -- Handle players who joined before script connected
 for _, player in ipairs(Players:GetPlayers()) do
-	if not playerProfiles[player.UserId] then
-		loadProfile(player)
-	end
+	ProfileService.GetProfile(player)
 end
 
 ---------------------------------------------------------------------
 -- REMOTE HANDLERS
 ---------------------------------------------------------------------
-local function getProfile(player: Player)
-	if not playerProfiles[player.UserId] then
-		loadProfile(player)
-	end
-	return playerProfiles[player.UserId]
-end
-
 local GetPlayerData = Remotes:WaitForChild("GetPlayerData") :: RemoteFunction
 GetPlayerData.OnServerInvoke = function(player)
-	return deepCopy(getProfile(player))
+	return ProfileService.GetSnapshot(player)
 end
 
 local BuyUpgrade = Remotes:WaitForChild("BuyUpgrade") :: RemoteFunction
-BuyUpgrade.OnServerInvoke = function(player, category: string, upgradeId: string)
-	local profile = getProfile(player)
-	local item = GameConfig.GetUpgrade(category, upgradeId)
-	if not item or item.Id ~= upgradeId then
-		return { Success = false, Message = "Invalid part." }
-	end
-	if profile.OwnedUpgrades[upgradeId] then
-		profile.Equipped[category] = upgradeId
-		updateLeaderstats(player, profile)
-		return { Success = true, Message = "Equipped " .. item.Name, Profile = deepCopy(profile) }
-	end
-	if profile.Cash < item.Price then
-		return { Success = false, Message = "Not enough cash!" }
-	end
-	profile.Cash -= item.Price
-	profile.OwnedUpgrades[upgradeId] = true
-	profile.Equipped[category] = upgradeId
-	updateLeaderstats(player, profile)
-	return { Success = true, Message = "Purchased & equipped " .. item.Name .. "!", Profile = deepCopy(profile) }
+BuyUpgrade.OnServerInvoke = function(player, category, upgradeId)
+	return ShopService.BuyUpgrade(player, category, upgradeId)
 end
 
 local EquipUpgrade = Remotes:WaitForChild("EquipUpgrade") :: RemoteFunction
-EquipUpgrade.OnServerInvoke = function(player, category: string, upgradeId: string)
-	local profile = getProfile(player)
-	local item = GameConfig.GetUpgrade(category, upgradeId)
-	if not item or item.Id ~= upgradeId or not profile.OwnedUpgrades[upgradeId] then
-		return { Success = false, Message = "Part not owned." }
-	end
-	profile.Equipped[category] = upgradeId
-	return { Success = true, Message = "Equipped " .. item.Name, Profile = deepCopy(profile) }
+EquipUpgrade.OnServerInvoke = function(player, category, upgradeId)
+	return ShopService.EquipUpgrade(player, category, upgradeId)
 end
 
 local BuyCar = Remotes:WaitForChild("BuyCar") :: RemoteFunction
-BuyCar.OnServerInvoke = function(player, carId: string)
-	local profile = getProfile(player)
-	local car = GameConfig.GetCarById(carId)
-	if not car or car.Id ~= carId then
-		return { Success = false, Message = "Invalid car." }
-	end
-	if profile.OwnedCars[carId] then
-		profile.SelectedCar = carId
-		return { Success = true, Message = "Switched to " .. car.Name, Profile = deepCopy(profile) }
-	end
-	if profile.Cash < car.Price then
-		return { Success = false, Message = "Not enough cash!" }
-	end
-	profile.Cash -= car.Price
-	profile.OwnedCars[carId] = true
-	profile.SelectedCar = carId
-	profile.Cosmetics.Paint = deepCopy(car.DefaultColor)
-	updateLeaderstats(player, profile)
-	return { Success = true, Message = "Bought " .. car.Name .. "!", Profile = deepCopy(profile) }
+BuyCar.OnServerInvoke = function(player, carId)
+	return ShopService.BuyCar(player, carId)
 end
 
 local SelectCar = Remotes:WaitForChild("SelectCar") :: RemoteFunction
-SelectCar.OnServerInvoke = function(player, carId: string)
-	local profile = getProfile(player)
-	if not profile.OwnedCars[carId] then
-		return { Success = false, Message = "Car not owned." }
-	end
-	profile.SelectedCar = carId
-	return { Success = true, Profile = deepCopy(profile) }
+SelectCar.OnServerInvoke = function(player, carId)
+	return ShopService.SelectCar(player, carId)
 end
 
 local UpdateCosmetics = Remotes:WaitForChild("UpdateCosmetics") :: RemoteFunction
-UpdateCosmetics.OnServerInvoke = function(player, cosmetics: any)
-	local profile = getProfile(player)
-	if type(cosmetics) ~= "table" then
-		return { Success = false }
-	end
-	if type(cosmetics.Paint) == "table" and #cosmetics.Paint == 3 then
-		profile.Cosmetics.Paint = {
-			math.clamp(math.floor(cosmetics.Paint[1]), 0, 255),
-			math.clamp(math.floor(cosmetics.Paint[2]), 0, 255),
-			math.clamp(math.floor(cosmetics.Paint[3]), 0, 255),
-		}
-	end
-	if type(cosmetics.RimColor) == "table" and #cosmetics.RimColor == 3 then
-		profile.Cosmetics.RimColor = {
-			math.clamp(math.floor(cosmetics.RimColor[1]), 0, 255),
-			math.clamp(math.floor(cosmetics.RimColor[2]), 0, 255),
-			math.clamp(math.floor(cosmetics.RimColor[3]), 0, 255),
-		}
-	end
-	if type(cosmetics.Spoiler) == "string" then
-		for _, sp in ipairs(GameConfig.SPOILERS) do
-			if sp.Id == cosmetics.Spoiler then
-				profile.Cosmetics.Spoiler = sp.Id
-				break
-			end
-		end
-	end
-	if type(cosmetics.RideHeight) == "number" then
-		profile.Cosmetics.RideHeight = math.clamp(cosmetics.RideHeight, -0.45, 0.35)
-	end
-	return { Success = true, Profile = deepCopy(profile) }
+UpdateCosmetics.OnServerInvoke = function(player, cosmetics)
+	return ShopService.UpdateCosmetics(player, cosmetics)
 end
 
 local UpdateTuning = Remotes:WaitForChild("UpdateTuning") :: RemoteFunction
-UpdateTuning.OnServerInvoke = function(player, tuning: any)
-	local profile = getProfile(player)
-	if type(tuning) ~= "table" then
-		return { Success = false }
-	end
-	for g = 1, 6 do
-		local gKey = "G" .. tostring(g)
-		local val = tuning[gKey]
-		if type(val) == "number" then
-			profile.Tuning[gKey] = math.clamp(math.floor(val * 100 + 0.5) / 100, 0.45, 5.0)
-		end
-	end
-	if type(tuning.FinalDrive) == "number" then
-		profile.Tuning.FinalDrive = math.clamp(math.floor(tuning.FinalDrive * 100 + 0.5) / 100, 2.0, 5.5)
-	end
-	return { Success = true, Profile = deepCopy(profile) }
+UpdateTuning.OnServerInvoke = function(player, tuning)
+	return ShopService.UpdateTuning(player, tuning)
 end
 
 local SubmitRaceResult = Remotes:WaitForChild("SubmitRaceResult") :: RemoteFunction
@@ -534,7 +341,7 @@ SubmitRaceResult.OnServerInvoke = function(player, payload: any)
 		return { Success = false }
 	end
 
-	local profile = getProfile(player)
+	local profile, slot = ProfileService.GetActiveSlot(player)
 	local opp = GameConfig.GetOpponentById(tostring(payload.OpponentId or "rookie"))
 	local distName = if payload.DistanceName == "1/8 Mile" then "1/8 Mile" else "1/4 Mile"
 	local distFt = GameConfig.TRACK.DISTANCES[distName]
@@ -545,7 +352,7 @@ SubmitRaceResult.OnServerInvoke = function(player, payload: any)
 	local perfectShifts = math.clamp(math.floor(tonumber(payload.PerfectShifts) or 0), 0, 12)
 	local falseStart = payload.FalseStart == true
 
-	-- Sanity check against car's physical capability
+	-- Sanity check against active car's physical capability
 	local stats = CarPhysics.ComputeStats(profile)
 	local minValidET = CarPhysics.EstimateMinValidET(stats, distFt)
 	if playerET < minValidET * 0.75 then
@@ -571,20 +378,38 @@ SubmitRaceResult.OnServerInvoke = function(player, payload: any)
 
 	local newRecord = false
 	if not falseStart then
-		if distName == "1/4 Mile" and playerET < (profile.Stats.BestQuarterET or 99.999) then
-			profile.Stats.BestQuarterET = math.floor(playerET * 1000 + 0.5) / 1000
-			newRecord = true
-		elseif distName == "1/8 Mile" and playerET < (profile.Stats.BestEighthET or 99.999) then
-			profile.Stats.BestEighthET = math.floor(playerET * 1000 + 0.5) / 1000
-			newRecord = true
+		local roundedET = math.floor(playerET * 1000 + 0.5) / 1000
+		local roundedMPH = math.floor(trapMPH * 10 + 0.5) / 10
+
+		if distName == "1/4 Mile" then
+			if roundedET < (profile.Stats.BestQuarterET or 99.999) then
+				profile.Stats.BestQuarterET = roundedET
+				newRecord = true
+			end
+			if roundedET < (slot.BestQuarterET or 99.999) then
+				slot.BestQuarterET = roundedET
+			end
+		elseif distName == "1/8 Mile" then
+			if roundedET < (profile.Stats.BestEighthET or 99.999) then
+				profile.Stats.BestEighthET = roundedET
+				newRecord = true
+			end
+			if roundedET < (slot.BestEighthET or 99.999) then
+				slot.BestEighthET = roundedET
+			end
 		end
-		if trapMPH > (profile.Stats.BestTrapMPH or 0) then
-			profile.Stats.BestTrapMPH = math.floor(trapMPH * 10 + 0.5) / 10
+
+		if roundedMPH > (profile.Stats.BestTrapMPH or 0) then
+			profile.Stats.BestTrapMPH = roundedMPH
+		end
+		if roundedMPH > (slot.BestTrapMPH or 0) then
+			slot.BestTrapMPH = roundedMPH
 		end
 	end
 
-	updateLeaderstats(player, profile)
-	saveProfile(player)
+	ProfileService.MarkDirty(player)
+	ProfileService.UpdateLeaderstats(player, profile)
+	ProfileService.SaveProfile(player)
 
 	return {
 		Success = true,
@@ -592,6 +417,8 @@ SubmitRaceResult.OnServerInvoke = function(player, payload: any)
 		Reward = totalReward,
 		ShiftBonus = shiftBonus,
 		NewRecord = newRecord,
-		Profile = deepCopy(profile),
+		Profile = ProfileService.DeepCopy(profile),
 	}
 end
+
+return true

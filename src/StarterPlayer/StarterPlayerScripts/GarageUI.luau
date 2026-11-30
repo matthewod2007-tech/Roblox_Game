@@ -333,7 +333,9 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 	end
 
 	local function buildPartsPanel()
-		panelTitle.Text = "PERFORMANCE PARTS SHOP"
+		local activeCar = GameConfig.GetCarById(currentProfile.SelectedCar)
+		local slot = GameConfig.GetCarSlot(currentProfile)
+		panelTitle.Text = "PARTS: " .. string.upper(activeCar.Name)
 
 		-- Category selector row (2 rows of 3)
 		local catGrid = Instance.new("Frame")
@@ -362,10 +364,10 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 		end
 
 		local parts = GameConfig.UPGRADES[selectedPartCategory] or {}
-		local equippedId = currentProfile.Equipped[selectedPartCategory]
+		local equippedId = slot.Equipped[selectedPartCategory]
 
 		for _, item in ipairs(parts) do
-			local owned = currentProfile.OwnedUpgrades[item.Id] == true
+			local owned = slot.OwnedUpgrades[item.Id] == true
 			local equipped = (equippedId == item.Id)
 
 			local card = Instance.new("Frame")
@@ -452,6 +454,7 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 	end
 
 	local function buildPaintPanel()
+		local slot = GameConfig.GetCarSlot(currentProfile)
 		panelTitle.Text = "PAINT, RIMS & STANCE"
 
 		local function addSectionHeader(text: string)
@@ -517,7 +520,7 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 		for i, sp in ipairs(GameConfig.SPOILERS) do
 			local col = (i - 1) % 2
 			local row = math.floor((i - 1) / 2)
-			local active = currentProfile.Cosmetics.Spoiler == sp.Id
+			local active = slot.Cosmetics.Spoiler == sp.Id
 			local b = Instance.new("TextButton")
 			b.Size = UDim2.new(0.48, 0, 0, 36)
 			b.Position = UDim2.new(col * 0.52, 0, 0, row * 42)
@@ -540,7 +543,7 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 		stanceRow.Parent = panelBody
 		corner(stanceRow, 8)
 
-		local rh = currentProfile.Cosmetics.RideHeight or 0
+		local rh = slot.Cosmetics.RideHeight or 0
 		local rhLbl = Instance.new("TextLabel")
 		rhLbl.Size = UDim2.new(0.5, 0, 1, 0)
 		rhLbl.Position = UDim2.new(0.25, 0, 0, 0)
@@ -581,9 +584,10 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 	end
 
 	local function buildCarsPanel()
-		panelTitle.Text = "CAR DEALERSHIP"
+		panelTitle.Text = "CAR DEALERSHIP & GARAGE"
 		for _, car in ipairs(GameConfig.CARS) do
-			local owned = currentProfile.OwnedCars[car.Id] == true
+			local owned = (currentProfile.GarageSlots and currentProfile.GarageSlots[car.Id] ~= nil)
+				or (currentProfile.OwnedCars and currentProfile.OwnedCars[car.Id] == true)
 			local selected = currentProfile.SelectedCar == car.Id
 
 			local card = Instance.new("Frame")
@@ -593,13 +597,25 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 			corner(card, 10)
 			stroke(card, if selected then Color3.fromRGB(70, 225, 130) else Color3.fromRGB(58, 70, 98), 1.5)
 
+			local displayClass = car.Class
+			local statText = string.format("%d HP | %d LBS | %d RPM", car.BaseHP, car.BaseWeight, car.Redline)
+			if owned then
+				local builtStats = CarPhysics.ComputeStats(currentProfile, car.Id)
+				local carSlot = GameConfig.GetCarSlot(currentProfile, car.Id)
+				displayClass = builtStats.ClassLetter
+				local bestStr = if (carSlot.BestQuarterET or 99) < 90
+					then string.format(" | %.2fs", carSlot.BestQuarterET)
+					else ""
+				statText = string.format("%d HP | %d LBS%s", builtStats.TotalHP, builtStats.Weight, bestStr)
+			end
+
 			local nameLbl = Instance.new("TextLabel")
 			nameLbl.Size = UDim2.new(0.65, 0, 0, 24)
 			nameLbl.Position = UDim2.new(0, 12, 0, 8)
 			nameLbl.BackgroundTransparency = 1
 			nameLbl.Font = Enum.Font.GothamBlack
 			nameLbl.TextXAlignment = Enum.TextXAlignment.Left
-			nameLbl.Text = string.format("[%s] %s", car.Class, car.Name)
+			nameLbl.Text = string.format("[%s] %s", displayClass, car.Name)
 			nameLbl.TextColor3 = Color3.fromRGB(245, 248, 255)
 			nameLbl.TextSize = 16
 			nameLbl.Parent = card
@@ -610,7 +626,7 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 			statLbl.BackgroundTransparency = 1
 			statLbl.Font = Enum.Font.Code
 			statLbl.TextXAlignment = Enum.TextXAlignment.Left
-			statLbl.Text = string.format("%d HP | %d LBS | %d RPM", car.BaseHP, car.BaseWeight, car.Redline)
+			statLbl.Text = statText
 			statLbl.TextColor3 = Color3.fromRGB(145, 210, 255)
 			statLbl.TextSize = 12
 			statLbl.Parent = card
@@ -672,12 +688,13 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 		tip.TextSize = 12
 		tip.Parent = panelBody
 
+		local slot = GameConfig.GetCarSlot(currentProfile)
 		local draft: { [string]: number } = {}
 		for g = 1, 6 do
 			local gKey = "G" .. tostring(g)
-			draft[gKey] = currentProfile.Tuning[gKey] or GameConfig.DEFAULT_GEAR_RATIOS[gKey]
+			draft[gKey] = slot.Tuning[gKey] or GameConfig.DEFAULT_GEAR_RATIOS[gKey]
 		end
-		draft.FinalDrive = currentProfile.Tuning.FinalDrive or GameConfig.DEFAULT_GEAR_RATIOS.FinalDrive
+		draft.FinalDrive = slot.Tuning.FinalDrive or GameConfig.DEFAULT_GEAR_RATIOS.FinalDrive
 
 		local rows = {
 			{ Key = "G1", Label = "1ST GEAR", Min = 1.5, Max = 4.8 },

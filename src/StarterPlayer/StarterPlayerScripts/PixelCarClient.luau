@@ -139,13 +139,14 @@ local function rebuildPlayerCar()
 	end
 	stats = CarPhysics.ComputeStats(profile)
 	local carDef = GameConfig.GetCarById(profile.SelectedCar)
-	SoundController.SetCarProfile(carDef.Style, profile.Equipped.Engine, stats.MaxPSI)
+	local slot = GameConfig.GetCarSlot(profile)
+	SoundController.SetCarProfile(carDef.Style, slot.Equipped.Engine, stats.MaxPSI)
 	playerRig = CarBuilder.Build({
 		CarId = profile.SelectedCar,
-		Paint = profile.Cosmetics.Paint,
-		RimColor = profile.Cosmetics.RimColor,
-		Spoiler = profile.Cosmetics.Spoiler,
-		RideHeight = profile.Cosmetics.RideHeight,
+		Paint = slot.Cosmetics.Paint,
+		RimColor = slot.Cosmetics.RimColor,
+		Spoiler = slot.Cosmetics.Spoiler,
+		RideHeight = slot.Cosmetics.RideHeight,
 		TurboVisual = stats.TurboVisual,
 		TireVisual = stats.TireVisual,
 	}, localCarsFolder)
@@ -475,7 +476,7 @@ garageUi = GarageUI.Create(playerGui, {
 	end,
 	OnBuyOrSelectCar = function(carId)
 		task.spawn(function()
-			local owned = profile.OwnedCars[carId] == true
+			local owned = (profile.GarageSlots and profile.GarageSlots[carId] ~= nil) or (profile.OwnedCars and profile.OwnedCars[carId] == true)
 			local ok, res = pcall(function()
 				if owned then
 					return SelectCar:InvokeServer(carId)
@@ -672,7 +673,8 @@ RunService.RenderStepped:Connect(function(dt)
 		raceSession.StageTimer += clampedDt
 		-- Keep car in Neutral while staging so player can rev & spool turbo!
 		sim.Gear = 0
-		CarPhysics.Step(sim, stats, profile.Tuning, throttle, false, clampedDt)
+		local activeTuning = GameConfig.GetCarSlot(profile).Tuning
+		CarPhysics.Step(sim, stats, activeTuning, throttle, false, clampedDt)
 		sim.DistanceFt = 0
 		sim.SpeedFtSec = 0
 
@@ -742,7 +744,8 @@ RunService.RenderStepped:Connect(function(dt)
 		end
 
 		-- Physics step
-		CarPhysics.Step(sim, stats, profile.Tuning, throttle, nosHeld, clampedDt)
+		local activeTuning = GameConfig.GetCarSlot(profile).Tuning
+		CarPhysics.Step(sim, stats, activeTuning, throttle, nosHeld, clampedDt)
 
 		-- Record splits
 		if raceSession.SixtyFtTime == 0 and sim.DistanceFt >= 60 then
@@ -864,3 +867,5 @@ task.spawn(function()
 	rebuildPlayerCar()
 	enterGarage()
 end)
+
+return true

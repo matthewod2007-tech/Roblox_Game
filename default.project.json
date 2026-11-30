@@ -1,0 +1,44 @@
+{
+  "name": "PixelDragRacer",
+  "tree": {
+    "$className": "DataModel",
+    "ReplicatedStorage": {
+      "$className": "ReplicatedStorage",
+      "Modules": {
+        "$path": "src/ReplicatedStorage/Modules"
+      },
+      "Remotes": {
+        "$className": "Folder",
+        "GetPlayerData": { "$className": "RemoteFunction" },
+        "BuyUpgrade": { "$className": "RemoteFunction" },
+        "EquipUpgrade": { "$className": "RemoteFunction" },
+        "BuyCar": { "$className": "RemoteFunction" },
+        "SelectCar": { "$className": "RemoteFunction" },
+        "UpdateCosmetics": { "$className": "RemoteFunction" },
+        "UpdateTuning": { "$className": "RemoteFunction" },
+        "SubmitRaceResult": { "$className": "RemoteFunction" }
+      }
+    },
+    "ServerScriptService": {
+      "$className": "ServerScriptService",
+      "$path": "src/ServerScriptService"
+    },
+    "StarterGui": {
+      "$className": "StarterGui"
+    },
+    "StarterPlayer": {
+      "$className": "StarterPlayer",
+      "$properties": {
+        "CharacterWalkSpeed": 0,
+        "CharacterJumpPower": 0
+      },
+      "StarterPlayerScripts": {
+        "$className": "StarterPlayerScripts",
+        "$path": "src/StarterPlayer/StarterPlayerScripts"
+      },
+      "StarterCharacterScripts": {
+        "$className": "StarterCharacterScripts"
+      }
+    }
+  }
+}

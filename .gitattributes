@@ -1,0 +1,19 @@
+# Auto-detect text files and normalize line endings
+* text=auto
+
+# Enforce LF on source, config, and docs
+*.luau text eol=lf
+*.lua text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+*.py text eol=lf
+*.txt text eol=lf
+.gitignore text eol=lf
+.gitattributes text eol=lf
+
+# Enforce CRLF on Windows PowerShell scripts
+*.ps1 text eol=crlf
+
+# Binary Roblox files if ever forced
+*.rbxl binary
+*.rbxm binary

@@ -1,6 +1,7 @@
 # build_rbxlx.ps1
-# Packages Pixel Drag Racer Luau scripts, Remotes, Lighting, and Drag Strip Workspace
-# into PixelDragRacer.rbxlx and validates the XML structure.
+# Auto-discovers nested Folders and Luau scripts (*.server.luau, *.client.luau, *.luau)
+# under src/, packages Remotes (RemoteFunction & RemoteEvent), Lighting, and Drag Strip
+# Workspace preview into PixelDragRacer.rbxlx, and validates XML structure.
 
 param(
     [string]$OutPath = ""
@@ -13,6 +14,9 @@ $Src = Join-Path $Root "src"
 $OutFile = if ($OutPath -ne "") { $OutPath } else { Join-Path $Root "PixelDragRacer.rbxlx" }
 
 $script:RefCounter = 0
+$script:DiscoveredScripts = 0
+$script:DiscoveredFolders = 0
+
 function Next-Ref {
     $script:RefCounter++
     return ("RBX{0:X6}" -f $script:RefCounter)
@@ -76,34 +80,120 @@ function New-PartXml {
 "@
 }
 
-function New-ScriptXml([string]$ClassName, [string]$Name, [string]$FilePath) {
+function Resolve-ScriptMeta([string]$FileName) {
+    if ($FileName -match '^(.+)\.server\.luau$') {
+        return @{ ClassName = "Script"; Name = $Matches[1] }
+    }
+    elseif ($FileName -match '^(.+)\.client\.luau$') {
+        return @{ ClassName = "LocalScript"; Name = $Matches[1] }
+    }
+    elseif ($FileName -match '^(.+)\.luau$') {
+        return @{ ClassName = "ModuleScript"; Name = $Matches[1] }
+    }
+    return $null
+}
+
+function New-ScriptXml {
+    param(
+        [string]$ClassName,
+        [string]$Name,
+        [string]$FilePath,
+        [string]$Indent = "      ",
+        [string]$ChildrenXml = ""
+    )
+    $script:DiscoveredScripts++
     $ref = Next-Ref
     $source = [System.IO.File]::ReadAllText($FilePath, [System.Text.Encoding]::UTF8)
     $cd = Wrap-CData $source
-    return @"
-      <Item class="$ClassName" referent="$ref">
-        <Properties>
-          <string name="Name">$(Escape-Xml $Name)</string>
-          <ProtectedString name="Source">$cd</ProtectedString>
-        </Properties>
-      </Item>
-"@
+    $lines = [System.Collections.Generic.List[string]]::new()
+    $lines.Add("$Indent<Item class=`"$ClassName`" referent=`"$ref`">")
+    $lines.Add("$Indent  <Properties>")
+    $lines.Add("$Indent    <string name=`"Name`">$(Escape-Xml $Name)</string>")
+    $lines.Add("$Indent    <ProtectedString name=`"Source`">$cd</ProtectedString>")
+    $lines.Add("$Indent  </Properties>")
+    if ($ChildrenXml -ne "") {
+        $lines.Add($ChildrenXml)
+    }
+    $lines.Add("$Indent</Item>")
+    return ($lines -join "`n")
 }
 
-function New-RemoteXml([string]$ClassName, [string]$Name) {
+function Convert-DirectoryToXml {
+    param(
+        [string]$DirPath,
+        [string]$Indent = "      "
+    )
+    if (-not (Test-Path $DirPath)) {
+        return ""
+    }
+
+    $chunks = [System.Collections.Generic.List[string]]::new()
+
+    # Subdirectories (recursively emitted as Folders, or init.* script containers)
+    $subDirs = Get-ChildItem -Path $DirPath -Directory | Sort-Object Name
+    foreach ($sub in $subDirs) {
+        $initServer = Join-Path $sub.FullName "init.server.luau"
+        $initClient = Join-Path $sub.FullName "init.client.luau"
+        $initModule = Join-Path $sub.FullName "init.luau"
+
+        $innerXml = Convert-DirectoryToXml -DirPath $sub.FullName -Indent ($Indent + "  ")
+        if (Test-Path $initServer) {
+            $chunks.Add((New-ScriptXml -ClassName "Script" -Name $sub.Name -FilePath $initServer -Indent $Indent -ChildrenXml $innerXml))
+        }
+        elseif (Test-Path $initClient) {
+            $chunks.Add((New-ScriptXml -ClassName "LocalScript" -Name $sub.Name -FilePath $initClient -Indent $Indent -ChildrenXml $innerXml))
+        }
+        elseif (Test-Path $initModule) {
+            $chunks.Add((New-ScriptXml -ClassName "ModuleScript" -Name $sub.Name -FilePath $initModule -Indent $Indent -ChildrenXml $innerXml))
+        }
+        else {
+            $script:DiscoveredFolders++
+            $ref = Next-Ref
+            $folderLines = [System.Collections.Generic.List[string]]::new()
+            $folderLines.Add("$Indent<Item class=`"Folder`" referent=`"$ref`">")
+            $folderLines.Add("$Indent  <Properties>")
+            $folderLines.Add("$Indent    <string name=`"Name`">$(Escape-Xml $sub.Name)</string>")
+            $folderLines.Add("$Indent  </Properties>")
+            if ($innerXml -ne "") {
+                $folderLines.Add($innerXml)
+            }
+            $folderLines.Add("$Indent</Item>")
+            $chunks.Add(($folderLines -join "`n"))
+        }
+    }
+
+    # Luau files in this directory (excluding init.*.luau handled on parent folder)
+    $files = Get-ChildItem -Path $DirPath -File -Filter "*.luau" | Sort-Object Name
+    foreach ($f in $files) {
+        if ($f.Name -in @("init.luau", "init.server.luau", "init.client.luau")) {
+            continue
+        }
+        $meta = Resolve-ScriptMeta $f.Name
+        if ($null -ne $meta) {
+            $chunks.Add((New-ScriptXml -ClassName $meta.ClassName -Name $meta.Name -FilePath $f.FullName -Indent $Indent))
+        }
+    }
+
+    return ($chunks -join "`n")
+}
+
+function New-RemoteXml([string]$ClassName, [string]$Name, [string]$Indent = "      ") {
     $ref = Next-Ref
     return @"
-      <Item class="$ClassName" referent="$ref">
-        <Properties>
-          <string name="Name">$(Escape-Xml $Name)</string>
-        </Properties>
-      </Item>
+$Indent<Item class="$ClassName" referent="$ref">
+$Indent  <Properties>
+$Indent    <string name="Name">$(Escape-Xml $Name)</string>
+$Indent  </Properties>
+$Indent</Item>
 "@
 }
 
+# ---------------------------------------------------------------------
+# STATIC STUDIO PREVIEW WORKSPACE (Alpine Frost Highway)
+# ---------------------------------------------------------------------
 $worldPartList = [System.Collections.Generic.List[string]]::new()
 
-# 4-lane medium-charcoal winter highway asphalt (clearly visible & crisp like Pixel Car Racer)
+# 4-lane medium-charcoal winter highway asphalt
 $worldPartList.Add((New-PartXml -Name "AsphaltTrack"       -Size @(1900, 1, 42)     -Pos @(770, -0.5, 0)      -Rgb @(74, 78, 86)    -Material 816))
 
 # Subtle horizontal rubberized lane wear strips & shoulder shading bands
@@ -143,43 +233,40 @@ $worldPartList.Add((New-PartXml -Name "SnowBankSouthFront"   -Size @(1950, 1.45,
 $worldPartList.Add((New-PartXml -Name "SnowBankSouthShadow"  -Size @(1950, 1.8, 3.2)   -Pos @(770, 0.9, 33.8)    -Rgb @(200, 214, 234) -Material 272))
 $worldPartList.Add((New-PartXml -Name "GroundSouthSnow"      -Size @(1950, 2.0, 90)    -Pos @(770, -0.1, 78)     -Rgb @(226, 236, 248) -Material 272))
 
-# Start Line Pad & Trackside Christmas Tree (positioned off far lane edge for clean 4-lane highway)
+# Start Line Pad & Trackside Christmas Tree
 $worldPartList.Add((New-PartXml -Name "StartLinePad"         -Size @(2.2, 0.08, 40.4)  -Pos @(0, 0.05, 0)        -Rgb @(248, 250, 255) -Material 272 -CanCollide $false))
 $worldPartList.Add((New-PartXml -Name "TreePole"             -Size @(0.65, 11.5, 0.65) -Pos @(11, 5.75, -22.2)   -Rgb @(110, 118, 132) -Material 1088 -CanCollide $false))
 $worldPartList.Add((New-PartXml -Name "TreeHead"             -Size @(1.2, 5.2, 1.8)    -Pos @(11, 9.6, -22.2)    -Rgb @(38, 42, 52)    -Material 1088 -CanCollide $false))
 
 $worldParts = $worldPartList -join "`n"
 
-$remoteNames = @(
-    "GetPlayerData",
-    "BuyUpgrade",
-    "EquipUpgrade",
-    "BuyCar",
-    "SelectCar",
-    "UpdateCosmetics",
-    "UpdateTuning",
-    "SubmitRaceResult"
+# ---------------------------------------------------------------------
+# REMOTES (Supports both RemoteFunction and RemoteEvent)
+# ---------------------------------------------------------------------
+$remoteDefinitions = @(
+    @{ Name = "GetPlayerData";    Class = "RemoteFunction" },
+    @{ Name = "BuyUpgrade";       Class = "RemoteFunction" },
+    @{ Name = "EquipUpgrade";     Class = "RemoteFunction" },
+    @{ Name = "BuyCar";           Class = "RemoteFunction" },
+    @{ Name = "SelectCar";        Class = "RemoteFunction" },
+    @{ Name = "UpdateCosmetics";  Class = "RemoteFunction" },
+    @{ Name = "UpdateTuning";     Class = "RemoteFunction" },
+    @{ Name = "SubmitRaceResult"; Class = "RemoteFunction" }
 )
-$remotesXml = ($remoteNames | ForEach-Object { New-RemoteXml "RemoteFunction" $_ }) -join "`n"
+$remotesXml = ($remoteDefinitions | ForEach-Object { New-RemoteXml $_.Class $_.Name }) -join "`n"
 
-$modulesDir = Join-Path $Src "ReplicatedStorage\Modules"
-$serverDir  = Join-Path $Src "ServerScriptService"
-$clientDir  = Join-Path $Src "StarterPlayer\StarterPlayerScripts"
+# ---------------------------------------------------------------------
+# AUTO-DISCOVER ALL SCRIPTS & NESTED FOLDERS UNDER src/
+# ---------------------------------------------------------------------
+$modulesDir  = Join-Path $Src "ReplicatedStorage\Modules"
+$serverDir   = Join-Path $Src "ServerScriptService"
+$clientDir   = Join-Path $Src "StarterPlayer\StarterPlayerScripts"
+$charDir     = Join-Path $Src "StarterPlayer\StarterCharacterScripts"
 
-$modulesXml = @(
-    (New-ScriptXml "ModuleScript" "GameConfig" (Join-Path $modulesDir "GameConfig.luau")),
-    (New-ScriptXml "ModuleScript" "CarPhysics" (Join-Path $modulesDir "CarPhysics.luau")),
-    (New-ScriptXml "ModuleScript" "CarBuilder" (Join-Path $modulesDir "CarBuilder.luau"))
-) -join "`n"
-
-$serverXml = New-ScriptXml "Script" "GameServer" (Join-Path $serverDir "GameServer.luau")
-
-$clientXml = @(
-    (New-ScriptXml "ModuleScript" "RaceHUD"         (Join-Path $clientDir "RaceHUD.luau")),
-    (New-ScriptXml "ModuleScript" "GarageUI"        (Join-Path $clientDir "GarageUI.luau")),
-    (New-ScriptXml "ModuleScript" "SoundController" (Join-Path $clientDir "SoundController.luau")),
-    (New-ScriptXml "LocalScript"  "PixelCarClient"  (Join-Path $clientDir "PixelCarClient.luau"))
-) -join "`n"
+$modulesXml = Convert-DirectoryToXml -DirPath $modulesDir -Indent "      "
+$serverXml  = Convert-DirectoryToXml -DirPath $serverDir  -Indent "    "
+$clientXml  = Convert-DirectoryToXml -DirPath $clientDir  -Indent "      "
+$charXml    = Convert-DirectoryToXml -DirPath $charDir    -Indent "      "
 
 $rbxlx = @"
 <roblox xmlns:xmime="http://www.w3.org/2005/05/xmlmime" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://www.roblox.com/roblox.xsd" version="4">
@@ -307,6 +394,7 @@ $clientXml
       <Properties>
         <string name="Name">StarterCharacterScripts</string>
       </Properties>
+$charXml
     </Item>
   </Item>
 </roblox>
@@ -319,4 +407,4 @@ $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 [xml]$doc = Get-Content -Raw -Path $OutFile -Encoding UTF8
 $items = $doc.SelectNodes("//Item")
 $fileInfo = Get-Item $OutFile
-Write-Host ("Built {0} ({1:N0} bytes, {2} Roblox instances) - XML valid!" -f $OutFile, $fileInfo.Length, $items.Count)
+Write-Host ("Built {0} ({1:N0} bytes, {2} Roblox instances, {3} scripts, {4} subfolders) - XML valid!" -f $OutFile, $fileInfo.Length, $items.Count, $script:DiscoveredScripts, $script:DiscoveredFolders)
