@@ -7,6 +7,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Modules = ReplicatedStorage:WaitForChild("Modules")
 local GameConfig = require(Modules:WaitForChild("GameConfig"))
 local CarPhysics = require(Modules:WaitForChild("CarPhysics"))
+local PixelCar2D = require(Modules:WaitForChild("PixelCar2D"))
 local InputResponsive = require(script.Parent:WaitForChild("InputResponsive"))
 
 local GarageUI = {}
@@ -28,16 +29,15 @@ export type GarageCallbacks = {
 	OnToggleMute: (() -> boolean)?,
 }
 
-local function corner(parent: Instance, radius: number)
-	local c = Instance.new("UICorner")
-	c.CornerRadius = UDim.new(0, radius)
-	c.Parent = parent
+local function corner(_parent: Instance, _radius: number)
+	-- Pure 2D Pixel Art UI: crisp 0px retro corners!
 end
 
 local function stroke(parent: Instance, color: Color3, thickness: number?)
 	local s = Instance.new("UIStroke")
 	s.Color = color
-	s.Thickness = thickness or 1.5
+	s.Thickness = thickness or 2
+	s.LineJoinMode = Enum.LineJoinMode.Miter
 	s.Parent = parent
 end
 
@@ -57,6 +57,8 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 	gui.Name = "PixelGarageUI"
 	gui.ResetOnSpawn = false
 	gui.IgnoreGuiInset = true
+	gui.DisplayOrder = 10
+	gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 	gui.Enabled = true
 	gui.Parent = playerGui
 
@@ -1664,40 +1666,74 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 		local cSlot = GameConfig.GetCarSlot(currentProfile, cCar.Id)
 		local isDriving = (currentProfile.SelectedCar == cCar.Id)
 
-		-- MY GARAGE CAROUSEL CARD
+		-- MY GARAGE CAROUSEL CARD (with live miniature 2D pixel car preview!)
 		local garageCard = Instance.new("Frame")
-		garageCard.Size = UDim2.new(1, -4, 0, 128)
+		garageCard.Size = UDim2.new(1, -4, 0, 178)
 		garageCard.BackgroundColor3 = Color3.fromRGB(22, 34, 48)
 		garageCard.Parent = panelBody
-		corner(garageCard, 10)
+		corner(garageCard, 0)
 		stroke(garageCard, Color3.fromRGB(90, 175, 255), 2)
 
 		local gHeader = Instance.new("TextLabel")
-		gHeader.Size = UDim2.new(1, -24, 0, 20)
+		gHeader.Size = UDim2.new(1, -24, 0, 18)
 		gHeader.Position = UDim2.new(0, 12, 0, 6)
 		gHeader.BackgroundTransparency = 1
-		gHeader.Font = Enum.Font.GothamBlack
+		gHeader.Font = Enum.Font.Code
 		gHeader.TextXAlignment = Enum.TextXAlignment.Left
 		gHeader.Text = string.format("MY GARAGE (%d / %d OWNED)", carouselIndex, #ownedList)
 		gHeader.TextColor3 = Color3.fromRGB(130, 210, 255)
 		gHeader.TextSize = 11
 		gHeader.Parent = garageCard
 
+		-- Mini 2D Pixel Car Preview Bay
+		local previewBay = Instance.new("Frame")
+		previewBay.Size = UDim2.new(1, -96, 0, 62)
+		previewBay.Position = UDim2.new(0, 48, 0, 24)
+		previewBay.BackgroundColor3 = Color3.fromRGB(14, 18, 28)
+		previewBay.BorderSizePixel = 0
+		previewBay.ClipsDescendants = true
+		previewBay.Parent = garageCard
+		stroke(previewBay, Color3.fromRGB(48, 62, 88), 1.5)
+		local floorLine = Instance.new("Frame")
+		floorLine.Size = UDim2.new(1, 0, 0, 8)
+		floorLine.Position = UDim2.new(0, 0, 1, -8)
+		floorLine.BackgroundColor3 = Color3.fromRGB(52, 58, 72)
+		floorLine.BorderSizePixel = 0
+		floorLine.Parent = previewBay
+
+		local miniCar = PixelCar2D.Build({
+			CarId = cCar.Id,
+			Paint = cSlot.Cosmetics.Paint,
+			RimColor = cSlot.Cosmetics.RimColor,
+			Spoiler = cSlot.Cosmetics.Spoiler,
+			RideHeight = cSlot.Cosmetics.RideHeight,
+			Livery = cSlot.Cosmetics.Livery,
+			UnderglowEnabled = cSlot.Cosmetics.UnderglowEnabled,
+			UnderglowColor = cSlot.Cosmetics.UnderglowColor,
+			TireLettering = cSlot.Cosmetics.TireLettering,
+			ExhaustFlameScale = cStats.ExhaustFlameScale,
+			TurboVisual = cStats.TurboVisual,
+			TireVisual = cStats.TireVisual,
+		}, previewBay)
+		miniCar.Root.AnchorPoint = Vector2.new(0.5, 0.5)
+		miniCar.Root.Position = UDim2.fromScale(0.5, 0.54)
+		miniCar.Root.Size = UDim2.fromOffset(124, 53)
+
 		local gName = Instance.new("TextLabel")
-		gName.Size = UDim2.new(1, -96, 0, 24)
-		gName.Position = UDim2.new(0, 48, 0, 28)
+		gName.Size = UDim2.new(1, -24, 0, 20)
+		gName.Position = UDim2.new(0, 12, 0, 90)
 		gName.BackgroundTransparency = 1
 		gName.Font = Enum.Font.GothamBlack
 		gName.Text = string.format("[%s] %s (%s)", cStats.ClassLetter, cCar.Name, cStats.Drivetrain)
 		gName.TextColor3 = Color3.fromRGB(255, 232, 110)
-		gName.TextSize = 14
+		gName.TextSize = 13
 		gName.Parent = garageCard
 
 		local bestQ = if (cSlot.BestQuarterET or 99) < 90 then string.format("%.3fs", cSlot.BestQuarterET) else "--"
 		local bestE = if (cSlot.BestEighthET or 99) < 90 then string.format("%.3fs", cSlot.BestEighthET) else "--"
 		local gStats = Instance.new("TextLabel")
-		gStats.Size = UDim2.new(1, -96, 0, 22)
-		gStats.Position = UDim2.new(0, 48, 0, 52)
+		gStats.Size = UDim2.new(1, -24, 0, 18)
+		gStats.Position = UDim2.new(0, 12, 0, 110)
 		gStats.BackgroundTransparency = 1
 		gStats.Font = Enum.Font.Code
 		gStats.Text = string.format("%d HP | %d LBS | 1/4: %s | 1/8: %s", cStats.TotalHP, cStats.Weight, bestQ, bestE)
@@ -1706,15 +1742,15 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 		gStats.Parent = garageCard
 
 		local prevBtn = Instance.new("TextButton")
-		prevBtn.Size = UDim2.new(0, 34, 0, 44)
-		prevBtn.Position = UDim2.new(0, 8, 0, 28)
+		prevBtn.Size = UDim2.new(0, 34, 0, 62)
+		prevBtn.Position = UDim2.new(0, 8, 0, 24)
 		prevBtn.BackgroundColor3 = Color3.fromRGB(40, 52, 74)
 		prevBtn.Font = Enum.Font.GothamBlack
 		prevBtn.Text = "<"
 		prevBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 		prevBtn.TextSize = 18
 		prevBtn.Parent = garageCard
-		corner(prevBtn, 7)
+		corner(prevBtn, 0)
 		prevBtn.Activated:Connect(function()
 			confirmSellCarId = nil
 			carouselIndex = if carouselIndex <= 1 then #ownedList else (carouselIndex - 1)
@@ -1722,15 +1758,15 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 		end)
 
 		local nextBtn = Instance.new("TextButton")
-		nextBtn.Size = UDim2.new(0, 34, 0, 44)
-		nextBtn.Position = UDim2.new(1, -42, 0, 28)
+		nextBtn.Size = UDim2.new(0, 34, 0, 62)
+		nextBtn.Position = UDim2.new(1, -42, 0, 24)
 		nextBtn.BackgroundColor3 = Color3.fromRGB(40, 52, 74)
 		nextBtn.Font = Enum.Font.GothamBlack
 		nextBtn.Text = ">"
 		nextBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 		nextBtn.TextSize = 18
 		nextBtn.Parent = garageCard
-		corner(nextBtn, 7)
+		corner(nextBtn, 0)
 		nextBtn.Activated:Connect(function()
 			confirmSellCarId = nil
 			carouselIndex = if carouselIndex >= #ownedList then 1 else (carouselIndex + 1)

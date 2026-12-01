@@ -1,7 +1,8 @@
 --!strict
 -- PixelCarClient.luau
--- Main client controller for Pixel Drag Racer: 2.5D camera, garage/dyno mode,
--- 60fps drag racing loop, input handling, and UI coordination.
+-- Main client controller for Pixel Drag Racer (100% Pure 2D Pixel Art):
+-- 2D Pixel World Engine (Garage/Dyno + 6 Biome Drag Strips), 60fps drag racing physics loop,
+-- keyboard/touch/gamepad input handling, audio, and UI coordination.
 
 local GuiService = game:GetService("GuiService")
 local Players = game:GetService("Players")
@@ -19,10 +20,10 @@ local Remotes = ReplicatedStorage:WaitForChild("Remotes")
 
 local GameConfig = require(Modules:WaitForChild("GameConfig"))
 local CarPhysics = require(Modules:WaitForChild("CarPhysics"))
-local CarBuilder = require(Modules:WaitForChild("CarBuilder"))
-local TrackBuilder = require(Modules:WaitForChild("TrackBuilder"))
+local PixelCar2D = require(Modules:WaitForChild("PixelCar2D"))
 
 local InputResponsive = require(script.Parent:WaitForChild("InputResponsive"))
+local PixelWorld2D = require(script.Parent:WaitForChild("PixelWorld2D"))
 local RaceHUD = require(script.Parent:WaitForChild("RaceHUD"))
 local GarageUI = require(script.Parent:WaitForChild("GarageUI"))
 local DialogueUI = require(script.Parent:WaitForChild("DialogueUI"))
@@ -81,11 +82,8 @@ local StartStoryEvent = Remotes:WaitForChild("StartStoryEvent") :: RemoteFunctio
 local GetStorySeriesState = Remotes:WaitForChild("GetStorySeriesState") :: RemoteFunction
 
 ---------------------------------------------------------------------
--- CLIENT STATE
+-- CLIENT STATE (PURE 2D PIXEL WORLD)
 ---------------------------------------------------------------------
-local GARAGE_X = -120
-local GARAGE_Z = GameConfig.TRACK.LANE_PLAYER_Z
-local ROAD_Y = GameConfig.TRACK.ROAD_Y
 local BURNOUT_X = -17
 local BURNOUT_MAX_TIME = 5.5
 
@@ -97,13 +95,10 @@ local activeTournament: any = nil
 local activeStorySeries: any = nil
 local pendingPostDialogue: { lines: any, subtitle: string }? = nil
 
--- Dedicated local folder for spawned 3D cars
-local localCarsFolder = Instance.new("Folder")
-localCarsFolder.Name = "LocalRaceCars"
-localCarsFolder.Parent = workspace
-
-local playerRig: CarBuilder.CarRig? = nil
-local aiRig: CarBuilder.CarRig? = nil
+-- Pure 2D Pixel World Renderer (DisplayOrder = 0)
+local world2D = PixelWorld2D.Create(playerGui)
+local playerSprite: PixelCar2D.CarSprite2D? = nil
+local aiSprite: PixelCar2D.CarSprite2D? = nil
 
 -- Input state
 local keyGas = false
@@ -115,10 +110,9 @@ local padNosL2 = false
 local padNosBtn = false
 local lastGarageTriggerTime = 0
 
--- Camera state
-local camPos = Vector3.new(GARAGE_X + 2, 7.5, 42)
-local camLook = Vector3.new(GARAGE_X + 2, 4.0, GARAGE_Z)
-local camShake = 0
+-- 2D Side-Scrolling Camera State (in feet along the drag strip)
+local camWorldX = 0.0
+local camShake = 0.0
 
 -- Race runtime state
 local raceSession = {
@@ -167,18 +161,14 @@ local garageUi: any = nil
 local dialogueUi: any = nil
 
 ---------------------------------------------------------------------
--- CAR SPAWNING / VISUAL REFRESH
+-- CAR SPAWNING / VISUAL REFRESH (PURE 2D PIXEL SPRITES)
 ---------------------------------------------------------------------
 local function rebuildPlayerCar()
-	if playerRig then
-		playerRig:Destroy()
-		playerRig = nil
-	end
 	stats = CarPhysics.ComputeStats(profile)
 	local carDef = GameConfig.GetCarById(profile.SelectedCar)
 	local slot = GameConfig.GetCarSlot(profile)
 	SoundController.SetCarProfile(carDef.Style, slot.Equipped.Engine, stats.MaxPSI, carDef.SoundProfile, stats.ExhaustPitchMod)
-	playerRig = CarBuilder.Build({
+	playerSprite = world2D.SetPlayerCar({
 		CarId = profile.SelectedCar,
 		Paint = slot.Cosmetics.Paint,
 		RimColor = slot.Cosmetics.RimColor,
@@ -191,21 +181,11 @@ local function rebuildPlayerCar()
 		ExhaustFlameScale = stats.ExhaustFlameScale,
 		TurboVisual = stats.TurboVisual,
 		TireVisual = stats.TireVisual,
-	}, localCarsFolder)
-
-	if mode == "GARAGE" or mode == "DYNO" then
-		playerRig:UpdatePose(GARAGE_X, ROAD_Y, GARAGE_Z, 0, 0)
-	else
-		playerRig:UpdatePose(raceSession.Sim.DistanceFt, ROAD_Y, GameConfig.TRACK.LANE_PLAYER_Z, 0, 0)
-	end
+	})
 end
 
 local function spawnAICar(opp: any)
-	if aiRig then
-		aiRig:Destroy()
-		aiRig = nil
-	end
-	aiRig = CarBuilder.Build({
+	aiSprite = world2D.SetAICar({
 		CarId = opp.CarId,
 		Paint = opp.Paint,
 		RimColor = opp.RimColor,
@@ -218,8 +198,7 @@ local function spawnAICar(opp: any)
 		TurboVisual = opp.TurboVisual or (if opp.Id == "boss" or opp.Id == "dragking" then "Blower" else "Intercooler"),
 		TireVisual = opp.TireVisual or (if opp.Id == "boss" then "ProSlick" else "Slick"),
 		ExhaustFlameScale = if (opp.Rating or 150) >= 600 then 1.65 elseif (opp.Rating or 150) >= 300 then 1.35 else 1.1,
-	}, localCarsFolder)
-	aiRig:UpdatePose(0, ROAD_Y, GameConfig.TRACK.LANE_AI_Z, 0, 0)
+	})
 end
 
 ---------------------------------------------------------------------
@@ -237,10 +216,8 @@ local function enterGarage()
 	dynoTimer = 0
 	InputResponsive.StopHaptics()
 
-	if aiRig then
-		aiRig:Destroy()
-		aiRig = nil
-	end
+	aiSprite = world2D.SetAICar(nil)
+	world2D.SetMode("GARAGE")
 
 	raceHud.SetVisible(false)
 	garageUi.SetVisible(true)
@@ -252,9 +229,9 @@ local function enterGarage()
 		end
 	end)
 
-	if playerRig then
-		playerRig:SetEffects(0, false, false, false)
-		playerRig:UpdatePose(GARAGE_X, ROAD_Y, GARAGE_Z, 0, 0)
+	if playerSprite then
+		playerSprite:SetEffects(0, false, false, false, false)
+		playerSprite:SetPose(0, 0, 0)
 	end
 end
 
@@ -285,6 +262,7 @@ local function stageFromBurnout()
 	raceHud.SetBurnoutVisible(false)
 	raceHud.SetTreeVisible(true)
 	raceHud.SetTreeState(0, false, false)
+	world2D.SetTreeState(0, false, false)
 
 	local bonusPct = math.floor((sim.LaunchGripBonus - 1) * 100 + 0.5)
 	local st = InputResponsive.GetState()
@@ -302,15 +280,15 @@ local function stageFromBurnout()
 		)
 	end
 
-	if playerRig then
-		playerRig:SetEffects(0, false, false, true)
-		playerRig:UpdatePose(0, ROAD_Y, GameConfig.TRACK.LANE_PLAYER_Z, 0, 0)
+	if playerSprite then
+		playerSprite:SetEffects(0, false, false, true, world2D.IsNightBiome())
+		playerSprite:SetPose(0, 0, 0)
 	end
 end
 
 local function loadTrackBiome(trackId: string)
-	if TrackBuilder.GetCurrentTrackId() ~= trackId then
-		activeTrack = TrackBuilder.LoadTrack(trackId)
+	if world2D.GetCurrentTrackId() ~= trackId then
+		activeTrack = world2D.LoadTrack(trackId)
 	else
 		activeTrack = GameConfig.GetTrackById(trackId)
 	end
@@ -418,17 +396,19 @@ local function startRaceWithOpponent(
 		Color3.fromRGB(255, 200, 75)
 	)
 
-	if not playerRig then
+	world2D.SetMode("RACE")
+	world2D.SetTreeState(0, false, false)
+
+	if not playerSprite then
 		rebuildPlayerCar()
 	end
-	if playerRig then
-		playerRig:SetEffects(0, false, false, true)
-		playerRig:UpdatePose(BURNOUT_X, ROAD_Y, GameConfig.TRACK.LANE_PLAYER_Z, 0, 0)
+	if playerSprite then
+		playerSprite:SetEffects(0, false, false, true, world2D.IsNightBiome())
+		playerSprite:SetPose(0, 0, 0)
 	end
 	spawnAICar(opp)
 
-	camPos = Vector3.new(-6, 22.5, 54)
-	camLook = Vector3.new(-4, 0.5, 1.2)
+	camWorldX = BURNOUT_X
 end
 
 local function startRace(opponentId: string, trackId: string, distanceName: string, isAuto: boolean)
@@ -667,6 +647,7 @@ local function doShiftUp()
 		-- Shifting out of Neutral before Green = False Start!
 		if not raceSession.IsAuto then
 			raceHud.SetTreeState(3, false, true)
+			world2D.SetTreeState(3, false, true)
 			SoundController.PlayTreeRed()
 			finishRace(true)
 		end
@@ -1121,60 +1102,45 @@ InputResponsive.OnChanged(function(st)
 end)
 
 ---------------------------------------------------------------------
--- MAIN 60FPS RENDER LOOP
+-- MAIN 60FPS PURE 2D RENDER LOOP
 ---------------------------------------------------------------------
 RunService.RenderStepped:Connect(function(dt)
 	local clampedDt = math.min(dt, 0.05)
+	-- Park 3D camera away from origin since 100% of the game renders on PixelWorld2D
 	camera.CameraType = Enum.CameraType.Scriptable
-	camera.FieldOfView = 34
+	camera.CFrame = CFrame.new(0, 500, 0)
 
 	if camShake > 0 then
 		camShake = math.max(0, camShake - clampedDt * 2.8)
 	end
-	local shakeVec = Vector3.new(
-		(math.random() - 0.5) * camShake * 0.9,
-		(math.random() - 0.5) * camShake * 0.9,
-		0
-	)
+	local shakeX = (math.random() - 0.5) * camShake * 16
+	local shakeY = (math.random() - 0.5) * camShake * 14
 
 	local layoutSt = InputResponsive.GetState()
 
 	if mode == "GARAGE" then
-		TrackBuilder.UpdateWeather(GARAGE_X, false)
-		-- Subtle idle engine hum vibration in Garage Bay
-		if playerRig then
-			local idleBob = math.sin(os.clock() * 22) * 0.08
-			playerRig:UpdatePose(GARAGE_X, ROAD_Y, GARAGE_Z, idleBob, 0)
-			playerRig:SetEffects(0, false, false, false)
-		end
+		-- Subtle idle engine hum vibration in 2D Pixel Garage Bay
+		local idleBob = math.sin(os.clock() * 22) * 0.22
+		world2D.RenderGarage({
+			IsDyno = false,
+			PanelOpen = garageUi.IsPanelOpen(),
+			PitchDeg = math.sin(os.clock() * 22) * 0.12,
+			WheelAngle = 0,
+			Wheelspin = 0,
+			Backfire = false,
+			Braking = false,
+			BobPx = idleBob,
+			DynoProgress = 0,
+			ShakeX = 0,
+			ShakeY = 0,
+			Dt = clampedDt,
+		})
 		SoundController.UpdatePlayerEngine(stats.IdleRPM, stats.IdleRPM, stats.Redline, 0, "GARAGE", false, 0, false, clampedDt)
 		SoundController.UpdateAIEngine(false, 0, 999, clampedDt)
-
-		local targetPos: Vector3
-		local targetLook: Vector3
-		if layoutSt.IsPortrait then
-			camera.FieldOfView = 42
-			local yShift = if garageUi.IsPanelOpen() then 0.6 else 2.6
-			targetPos = Vector3.new(GARAGE_X + 1.8, 5.4, 46)
-			targetLook = Vector3.new(GARAGE_X + 1.8, yShift, GARAGE_Z - 1.5)
-		elseif layoutSt.IsCompact and garageUi.IsPanelOpen() then
-			camera.FieldOfView = 35
-			targetPos = Vector3.new(GARAGE_X + 7.2, 6.0, 40)
-			targetLook = Vector3.new(GARAGE_X + 7.2, 3.2, GARAGE_Z - 1.5)
-		else
-			camera.FieldOfView = 34
-			targetPos = Vector3.new(GARAGE_X + 3.5, 6.2, 38)
-			targetLook = Vector3.new(GARAGE_X + 3.5, 3.4, GARAGE_Z - 1.5)
-		end
-		camPos = camPos:Lerp(targetPos, math.min(1, clampedDt * 6))
-		camLook = camLook:Lerp(targetLook, math.min(1, clampedDt * 6))
-		camera.CFrame = CFrame.lookAt(camPos, camLook)
 		return
 	end
 
 	if mode == "DYNO" then
-		TrackBuilder.UpdateWeather(GARAGE_X, false)
-		camera.FieldOfView = if layoutSt.IsPortrait then 42 else 34
 		dynoTimer += clampedDt
 		local pullDur = 3.2
 		if dynoTimer < pullDur then
@@ -1182,11 +1148,21 @@ RunService.RenderStepped:Connect(function(dt)
 			local simRPM = stats.IdleRPM + (stats.Redline - stats.IdleRPM) * prog
 			local liveWHP = math.floor(stats.TotalHP * CarPhysics.GetPowerCurve(prog))
 			dynoWheelAngle += (20 + prog * 70) * clampedDt
-			local squat = 1.2 + prog * 3.0 + math.sin(os.clock() * 35) * 0.25
-			if playerRig then
-				playerRig:UpdatePose(GARAGE_X, ROAD_Y, GARAGE_Z, squat, dynoWheelAngle)
-				playerRig:SetEffects(if prog > 0.6 then 0.35 else 0, prog > 0.88, false, false)
-			end
+			local squat = 1.4 + prog * 3.4 + math.sin(os.clock() * 35) * 0.3
+			world2D.RenderGarage({
+				IsDyno = true,
+				PanelOpen = false,
+				PitchDeg = squat,
+				WheelAngle = dynoWheelAngle,
+				Wheelspin = if prog > 0.55 then 0.55 else 0,
+				Backfire = prog > 0.86,
+				Braking = false,
+				BobPx = math.sin(os.clock() * 40) * 0.35,
+				DynoProgress = prog,
+				ShakeX = shakeX + (math.random() - 0.5) * prog * 4,
+				ShakeY = shakeY + (math.random() - 0.5) * prog * 3,
+				Dt = clampedDt,
+			})
 			SoundController.UpdatePlayerEngine(simRPM, stats.IdleRPM, stats.Redline, 1, "DYNO", prog > 0.94, 0, false, clampedDt)
 			SoundController.UpdateAIEngine(false, 0, 999, clampedDt)
 			garageUi.SetDynoDisplay(
@@ -1201,10 +1177,20 @@ RunService.RenderStepped:Connect(function(dt)
 			end
 			-- Show final Dyno Sheet!
 			dynoWheelAngle += math.max(0, (pullDur + 1.2 - dynoTimer) * 28) * clampedDt
-			if playerRig then
-				playerRig:UpdatePose(GARAGE_X, ROAD_Y, GARAGE_Z, 0.1, dynoWheelAngle)
-				playerRig:SetEffects(0, false, false, true)
-			end
+			world2D.RenderGarage({
+				IsDyno = true,
+				PanelOpen = false,
+				PitchDeg = 0.1,
+				WheelAngle = dynoWheelAngle,
+				Wheelspin = 0,
+				Backfire = false,
+				Braking = true,
+				BobPx = 0,
+				DynoProgress = math.clamp(1 - ((dynoTimer - pullDur) / 1.4), 0, 1),
+				ShakeX = 0,
+				ShakeY = 0,
+				Dt = clampedDt,
+			})
 			local coastFrac = math.clamp(1 - ((dynoTimer - pullDur) / 1.4), 0, 1)
 			local coastRPM = stats.IdleRPM + (stats.Redline - stats.IdleRPM) * 0.55 * coastFrac
 			SoundController.UpdatePlayerEngine(coastRPM, stats.IdleRPM, stats.Redline, 0, "FINISHED", false, 0, false, clampedDt)
@@ -1226,13 +1212,6 @@ RunService.RenderStepped:Connect(function(dt)
 			garageUi.SetDynoDisplay(false)
 			mode = "GARAGE"
 		end
-
-		local dynoZ = if layoutSt.IsPortrait then 44 else 34
-		local targetPos = Vector3.new(GARAGE_X + 1.5, 5.8, dynoZ)
-		local targetLook = Vector3.new(GARAGE_X + 1.5, 3.2, GARAGE_Z - 1)
-		camPos = camPos:Lerp(targetPos, math.min(1, clampedDt * 6))
-		camLook = camLook:Lerp(targetLook, math.min(1, clampedDt * 6))
-		camera.CFrame = CFrame.lookAt(camPos + shakeVec, camLook)
 		return
 	end
 
@@ -1244,6 +1223,15 @@ RunService.RenderStepped:Connect(function(dt)
 	if raceSession.BackfireTimer > 0 then
 		raceSession.BackfireTimer = math.max(0, raceSession.BackfireTimer - clampedDt)
 	end
+
+	local renderPlayerDist = sim.DistanceFt
+	local renderPlayerPitch = raceSession.PitchDeg
+	local renderPlayerSpin = 0.0
+	local renderPlayerBackfire = false
+	local renderPlayerNos = false
+	local renderPlayerBrake = false
+	local renderAIPitch = 0.0
+	local renderAIBrake = false
 
 	if mode == "BURNOUT" then
 		raceSession.BurnoutTimer += clampedDt
@@ -1263,11 +1251,12 @@ RunService.RenderStepped:Connect(function(dt)
 			sim.TireTemp = math.max(22, sim.TireTemp - 6 * clampedDt)
 		end
 
-		if playerRig then
-			local squat = if throttle > 0.2 then 1.4 + math.sin(os.clock() * 44) * 0.35 else 0
-			playerRig:UpdatePose(BURNOUT_X, ROAD_Y, GameConfig.TRACK.LANE_PLAYER_Z, squat, raceSession.PlayerWheelAngle)
-			playerRig:SetEffects(burnoutSpin, sim.RevLimiterHit, false, true)
-		end
+		renderPlayerDist = BURNOUT_X
+		renderPlayerPitch = if throttle > 0.2 then (1.6 + math.sin(os.clock() * 44) * 0.4) else 0
+		renderPlayerSpin = burnoutSpin
+		renderPlayerBackfire = sim.RevLimiterHit
+		renderPlayerBrake = true
+		renderAIBrake = true
 
 		local timeLeft = BURNOUT_MAX_TIME - raceSession.BurnoutTimer
 		raceHud.UpdateBurnout(sim.TireTemp, timeLeft)
@@ -1290,20 +1279,24 @@ RunService.RenderStepped:Connect(function(dt)
 		local t = raceSession.StageTimer
 		if t < 0.7 then
 			raceHud.SetTreeState(0, false, false)
+			world2D.SetTreeState(0, false, false)
 		elseif t < 1.35 then
 			raceHud.SetTreeState(1, false, false)
+			world2D.SetTreeState(1, false, false)
 			if raceSession.LastTreeStage < 1 then
 				raceSession.LastTreeStage = 1
 				SoundController.PlayTreeAmber(1)
 			end
 		elseif t < 2.0 then
 			raceHud.SetTreeState(2, false, false)
+			world2D.SetTreeState(2, false, false)
 			if raceSession.LastTreeStage < 2 then
 				raceSession.LastTreeStage = 2
 				SoundController.PlayTreeAmber(2)
 			end
 		elseif t < 2.65 then
 			raceHud.SetTreeState(3, false, false)
+			world2D.SetTreeState(3, false, false)
 			if raceSession.LastTreeStage < 3 then
 				raceSession.LastTreeStage = 3
 				SoundController.PlayTreeAmber(3)
@@ -1311,6 +1304,7 @@ RunService.RenderStepped:Connect(function(dt)
 		else
 			-- GREEN LIGHT!
 			raceHud.SetTreeState(3, true, false)
+			world2D.SetTreeState(3, true, false)
 			if raceSession.LastTreeStage < 4 then
 				raceSession.LastTreeStage = 4
 				SoundController.PlayTreeGreen()
@@ -1334,11 +1328,11 @@ RunService.RenderStepped:Connect(function(dt)
 			end
 		end
 
-		if playerRig then
-			local revShake = if throttle > 0.5 then math.sin(os.clock() * 48) * 0.45 else 0
-			playerRig:UpdatePose(0, ROAD_Y, GameConfig.TRACK.LANE_PLAYER_Z, revShake, 0)
-			playerRig:SetEffects(0, sim.RevLimiterHit, false, true)
-		end
+		renderPlayerDist = 0
+		renderPlayerPitch = if throttle > 0.5 then math.sin(os.clock() * 48) * 0.55 else 0
+		renderPlayerBackfire = sim.RevLimiterHit
+		renderPlayerBrake = true
+		renderAIBrake = true
 
 		SoundController.UpdatePlayerEngine(sim.RPM, stats.IdleRPM, stats.Redline, throttle, "STAGING", sim.RevLimiterHit, 0, false, clampedDt)
 		SoundController.UpdateAIEngine(true, 18, 0, clampedDt)
@@ -1412,7 +1406,7 @@ RunService.RenderStepped:Connect(function(dt)
 		raceSession.AIWheelspin = aiSpin
 
 		-- Advance wheel rotations & launch squat pitch
-		local pWheelRad = playerRig and playerRig.WheelRadius or 1.5
+		local pWheelRad = playerSprite and playerSprite.WheelRadius or 1.5
 		raceSession.PlayerWheelAngle += (sim.SpeedFtSec / pWheelRad) * clampedDt
 		if sim.Wheelspin > 0.1 then
 			raceSession.PlayerWheelAngle += sim.Wheelspin * 26 * clampedDt
@@ -1424,7 +1418,7 @@ RunService.RenderStepped:Connect(function(dt)
 
 		local targetPitch = 0
 		if sim.Gear >= 1 and throttle > 0.5 then
-			targetPitch = math.clamp(1.2 + (sim.Wheelspin * 3.5) + (if sim.NosActive then 2.4 else 0) + (if sim.ShiftBoostTimer > 0 then 1.8 else 0), 0, 6.2)
+			targetPitch = math.clamp(1.2 + (sim.Wheelspin * 3.8) + (if sim.NosActive then 2.6 else 0) + (if sim.ShiftBoostTimer > 0 then 2.0 else 0), 0, 6.8)
 		end
 		raceSession.PitchDeg = raceSession.PitchDeg + (targetPitch - raceSession.PitchDeg) * math.min(1, clampedDt * 10)
 
@@ -1432,15 +1426,12 @@ RunService.RenderStepped:Connect(function(dt)
 			camShake = math.max(camShake, 0.22)
 		end
 
-		if playerRig then
-			playerRig:UpdatePose(sim.DistanceFt, ROAD_Y, GameConfig.TRACK.LANE_PLAYER_Z, raceSession.PitchDeg, raceSession.PlayerWheelAngle)
-			playerRig:SetEffects(sim.Wheelspin, sim.RevLimiterHit or raceSession.BackfireTimer > 0, sim.NosActive, false)
-		end
-		if aiRig then
-			local aiSquat = if aiSpeed < 5 then 0 elseif aiNos then 3.2 elseif aiSpin > 0.15 then 2.8 else 1.1
-			aiRig:UpdatePose(aiDist, ROAD_Y, GameConfig.TRACK.LANE_AI_Z, aiSquat, raceSession.AIWheelAngle)
-			aiRig:SetEffects(aiSpin, false, aiNos, false)
-		end
+		renderPlayerDist = sim.DistanceFt
+		renderPlayerPitch = raceSession.PitchDeg
+		renderPlayerSpin = sim.Wheelspin
+		renderPlayerBackfire = sim.RevLimiterHit or (raceSession.BackfireTimer > 0)
+		renderPlayerNos = sim.NosActive
+		renderAIPitch = if aiSpeed < 5 then 0 elseif aiNos then 3.4 elseif aiSpin > 0.15 then 3.0 else 1.2
 
 		-- Check Finish Line!
 		if sim.DistanceFt >= raceSession.TargetDistFt then
@@ -1458,19 +1449,16 @@ RunService.RenderStepped:Connect(function(dt)
 		sim.SpeedFtSec = math.max(0, sim.SpeedFtSec - 95 * clampedDt)
 		sim.DistanceFt += sim.SpeedFtSec * clampedDt
 		raceSession.PlayerWheelAngle += (sim.SpeedFtSec / 1.5) * clampedDt
-		raceSession.PitchDeg = raceSession.PitchDeg + (-1.5 - raceSession.PitchDeg) * math.min(1, clampedDt * 6)
-		if playerRig then
-			playerRig:UpdatePose(sim.DistanceFt, ROAD_Y, GameConfig.TRACK.LANE_PLAYER_Z, if sim.SpeedFtSec > 5 then raceSession.PitchDeg else 0, raceSession.PlayerWheelAngle)
-			playerRig:SetEffects(0, false, false, sim.SpeedFtSec > 5)
-		end
+		raceSession.PitchDeg = raceSession.PitchDeg + (-1.8 - raceSession.PitchDeg) * math.min(1, clampedDt * 6)
 
 		raceSession.AISpeedFtSec = math.max(0, raceSession.AISpeedFtSec - 95 * clampedDt)
 		raceSession.AIDistFt += raceSession.AISpeedFtSec * clampedDt
 		raceSession.AIWheelAngle += (raceSession.AISpeedFtSec / 1.5) * clampedDt
-		if aiRig then
-			aiRig:UpdatePose(raceSession.AIDistFt, ROAD_Y, GameConfig.TRACK.LANE_AI_Z, 0, raceSession.AIWheelAngle)
-			aiRig:SetEffects(0, false, false, raceSession.AISpeedFtSec > 5)
-		end
+
+		renderPlayerDist = sim.DistanceFt
+		renderPlayerPitch = if sim.SpeedFtSec > 5 then raceSession.PitchDeg else 0
+		renderPlayerBrake = (sim.SpeedFtSec > 5)
+		renderAIBrake = (raceSession.AISpeedFtSec > 5)
 
 		local coastRPM = stats.IdleRPM + math.clamp(sim.SpeedFtSec / 220, 0, 1) * (stats.Redline - stats.IdleRPM) * 0.55
 		SoundController.UpdatePlayerEngine(coastRPM, stats.IdleRPM, stats.Redline, 0, "FINISHED", false, 0, false, clampedDt)
@@ -1492,20 +1480,33 @@ RunService.RenderStepped:Connect(function(dt)
 		NosDuration = stats.NosDuration,
 	})
 
-	-- Smooth 2.5D Side-Scrolling Camera with speed lookahead & portrait-phone framing!
-	camera.FieldOfView = if layoutSt.IsPortrait then 42 else 28
-	local speedLookAhead = math.clamp(sim.SpeedFtSec * 0.085, 0, 18)
-	local baseX = if mode == "BURNOUT" then BURNOUT_X else sim.DistanceFt
-	local camX = baseX + (if layoutSt.IsPortrait then 4 else 7) + speedLookAhead
-	local camZ = (if layoutSt.IsPortrait then 66 else 56) + speedLookAhead * 0.25
-	local targetCamPos = Vector3.new(camX, 23.5, camZ)
-	local targetCamLook = Vector3.new(camX + 2, 0.4, 1.2)
-	camPos = camPos:Lerp(targetCamPos, math.min(1, clampedDt * 12))
-	camLook = camLook:Lerp(targetCamLook, math.min(1, clampedDt * 12))
-	camera.CFrame = CFrame.lookAt(camPos + shakeVec, camLook)
+	-- Smooth 2D Side-Scrolling Camera with speed lookahead!
+	local speedLookAhead = math.clamp(sim.SpeedFtSec * 0.045, 0, 9.5)
+	local targetCamX = renderPlayerDist + speedLookAhead
+	camWorldX = camWorldX + (targetCamX - camWorldX) * math.min(1, clampedDt * 12)
 
-	-- Keep active track weather particles drifting over the active strip section
-	TrackBuilder.UpdateWeather(camX, true)
+	world2D.RenderRace({
+		CamWorldX = camWorldX,
+		TargetDistFt = raceSession.TargetDistFt,
+		PlayerDistFt = renderPlayerDist,
+		PlayerSpeedFtSec = sim.SpeedFtSec,
+		PlayerPitchDeg = renderPlayerPitch,
+		PlayerWheelAngle = raceSession.PlayerWheelAngle,
+		PlayerWheelspin = renderPlayerSpin,
+		PlayerBackfire = renderPlayerBackfire,
+		PlayerNosActive = renderPlayerNos,
+		PlayerBraking = renderPlayerBrake,
+		AIDistFt = raceSession.AIDistFt,
+		AISpeedFtSec = raceSession.AISpeedFtSec,
+		AIPitchDeg = renderAIPitch,
+		AIWheelAngle = raceSession.AIWheelAngle,
+		AIWheelspin = raceSession.AIWheelspin,
+		AINosActive = raceSession.AINosActive,
+		AIBraking = renderAIBrake,
+		ShakeX = shakeX,
+		ShakeY = shakeY,
+		Dt = clampedDt,
+	})
 end)
 
 ---------------------------------------------------------------------

@@ -19,16 +19,15 @@ export type RaceHUDCallbacks = {
 	OnReturnGarage: () -> (),
 }
 
-local function corner(parent: Instance, radius: number)
-	local c = Instance.new("UICorner")
-	c.CornerRadius = UDim.new(0, radius)
-	c.Parent = parent
+local function corner(_parent: Instance, _radius: number)
+	-- Pure 2D Pixel Art UI: sharp 0px pixel-aligned corners!
 end
 
 local function stroke(parent: Instance, color: Color3, thickness: number?)
 	local s = Instance.new("UIStroke")
 	s.Color = color
 	s.Thickness = thickness or 2
+	s.LineJoinMode = Enum.LineJoinMode.Miter
 	s.Parent = parent
 end
 
@@ -37,6 +36,8 @@ function RaceHUD.Create(playerGui: PlayerGui, callbacks: RaceHUDCallbacks)
 	gui.Name = "PixelRaceHUD"
 	gui.ResetOnSpawn = false
 	gui.IgnoreGuiInset = true
+	gui.DisplayOrder = 15
+	gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 	gui.Enabled = false
 	gui.Parent = playerGui
 

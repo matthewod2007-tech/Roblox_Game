@@ -19,7 +19,7 @@ local StoryService = require(script.Parent:WaitForChild("StoryService"))
 local lastRaceTime: { [number]: number } = {}
 
 ---------------------------------------------------------------------
--- SERVER PLAYER HOLDING PAD (Client TrackBuilder renders all biome scenery!)
+-- SERVER PLAYER HOLDING PAD (Client PixelWorld2D renders the entire 2D pixel world!)
 ---------------------------------------------------------------------
 local function ensureHoldingPad()
 	if workspace:FindFirstChild("PlayerHoldingPad") then

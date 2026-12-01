@@ -19,18 +19,101 @@ export type DialogueLine = {
 	Text: string,
 }
 
-local function corner(parent: Instance, radius: number)
-	local c = Instance.new("UICorner")
-	c.CornerRadius = UDim.new(0, radius)
-	c.Parent = parent
+local function corner(_parent: Instance, _radius: number)
+	-- Pure 2D Pixel Art UI: crisp 0px retro corners!
 end
 
 local function stroke(parent: Instance, color: Color3, thickness: number?)
 	local s = Instance.new("UIStroke")
 	s.Color = color
 	s.Thickness = thickness or 2
+	s.LineJoinMode = Enum.LineJoinMode.Miter
 	s.Parent = parent
 	return s
+end
+
+-- Crisp 12x12 pixel-art character portrait builder for Story Mode speakers!
+local SPEAKER_PALETTES: { [string]: { Skin: Color3, Hair: Color3, Jacket: Color3, Visor: Color3, Helmet: boolean } } = {
+	Wrench = { Skin = Color3.fromRGB(224, 174, 134), Hair = Color3.fromRGB(115, 72, 42), Jacket = Color3.fromRGB(56, 86, 138), Visor = Color3.fromRGB(248, 178, 45), Helmet = false },
+	Mina = { Skin = Color3.fromRGB(238, 194, 162), Hair = Color3.fromRGB(36, 44, 68), Jacket = Color3.fromRGB(38, 148, 198), Visor = Color3.fromRGB(85, 225, 255), Helmet = false },
+	Sven = { Skin = Color3.fromRGB(236, 198, 174), Hair = Color3.fromRGB(224, 212, 168), Jacket = Color3.fromRGB(64, 118, 172), Visor = Color3.fromRGB(130, 220, 255), Helmet = false },
+	Kenji = { Skin = Color3.fromRGB(224, 182, 148), Hair = Color3.fromRGB(36, 32, 48), Jacket = Color3.fromRGB(108, 52, 178), Visor = Color3.fromRGB(215, 130, 255), Helmet = true },
+	Sara = { Skin = Color3.fromRGB(238, 192, 168), Hair = Color3.fromRGB(248, 65, 175), Jacket = Color3.fromRGB(40, 32, 58), Visor = Color3.fromRGB(65, 232, 255), Helmet = false },
+	BigVic = { Skin = Color3.fromRGB(212, 158, 122), Hair = Color3.fromRGB(62, 42, 34), Jacket = Color3.fromRGB(178, 72, 34), Visor = Color3.fromRGB(30, 32, 40), Helmet = false },
+	Rex = { Skin = Color3.fromRGB(226, 182, 146), Hair = Color3.fromRGB(255, 212, 56), Jacket = Color3.fromRGB(24, 26, 34), Visor = Color3.fromRGB(255, 215, 65), Helmet = true },
+}
+
+local function renderPixelPortrait(container: Frame, speakerKey: string, accent: Color3)
+	for _, ch in ipairs(container:GetChildren()) do
+		if not ch:IsA("UIStroke") then
+			ch:Destroy()
+		end
+	end
+	local pal = SPEAKER_PALETTES[speakerKey] or SPEAKER_PALETTES.Wrench
+	local function px(gx: number, gy: number, gw: number, gh: number, col: Color3, z: number)
+		local f = Instance.new("Frame")
+		f.BorderSizePixel = 0
+		f.BackgroundColor3 = col
+		f.Position = UDim2.fromScale(gx / 12, gy / 12)
+		f.Size = UDim2.fromScale(gw / 12, gh / 12)
+		f.ZIndex = z
+		f.Parent = container
+	end
+
+	-- Background diagonal pixel accent stripe
+	px(0, 0, 12, 12, Color3.fromRGB(18, 22, 34), 4)
+	px(0, 9, 12, 3, accent, 4)
+
+	-- Shoulders / Racing Jacket
+	px(1, 9, 10, 3, Color3.fromRGB(12, 14, 20), 5)
+	px(2, 9, 8, 3, pal.Jacket, 6)
+	px(5, 9, 2, 3, accent, 7) -- Racing zipper stripe
+
+	-- Neck
+	px(5, 8, 2, 1, pal.Skin, 6)
+
+	-- Head outline + face or full racing helmet!
+	px(2, 1, 8, 7, Color3.fromRGB(12, 14, 20), 5)
+	if pal.Helmet then
+		px(3, 1, 6, 6, pal.Jacket, 6)
+		px(4, 1, 4, 1, accent, 7) -- Helmet crest stripe
+		px(3, 3, 6, 2, pal.Visor, 7) -- Reflective helmet visor
+		px(4, 3, 2, 1, Color3.fromRGB(245, 250, 255), 8) -- Visor glint
+		px(4, 6, 4, 1, Color3.fromRGB(42, 46, 58), 7) -- Chin vent
+	else
+		-- Face
+		px(3, 3, 6, 5, pal.Skin, 6)
+		-- Hair / Cap
+		px(3, 1, 6, 2, pal.Hair, 7)
+		px(2, 2, 2, 2, pal.Hair, 7)
+		px(8, 2, 2, 2, pal.Hair, 7)
+		-- Eyes / Goggles / Shades
+		if speakerKey == "Wrench" then
+			-- Amber mechanic goggles perched on forehead!
+			px(3, 2, 2, 1, pal.Visor, 8)
+			px(7, 2, 2, 1, pal.Visor, 8)
+			px(4, 4, 1, 1, Color3.fromRGB(18, 20, 28), 8)
+			px(7, 4, 1, 1, Color3.fromRGB(18, 20, 28), 8)
+		elseif speakerKey == "Sven" or speakerKey == "BigVic" then
+			-- Cool pixel sunglasses!
+			px(3, 4, 6, 1.4, pal.Visor, 8)
+			px(4, 4, 1, 0.7, Color3.fromRGB(245, 250, 255), 9)
+		else
+			px(4, 4, 1, 1, Color3.fromRGB(18, 20, 28), 8)
+			px(7, 4, 1, 1, Color3.fromRGB(18, 20, 28), 8)
+			if speakerKey == "Mina" then
+				-- Cyan headset mic!
+				px(2, 4, 1, 2, pal.Visor, 8)
+				px(3, 6, 2, 0.7, pal.Visor, 8)
+			end
+		end
+		-- Mouth / Beard
+		if speakerKey == "BigVic" then
+			px(3, 6, 6, 2, pal.Hair, 7)
+		else
+			px(5, 6.4, 2, 0.7, Color3.fromRGB(145, 86, 76), 8)
+		end
+	end
 end
 
 function DialogueUI.Create(playerGui: PlayerGui)
@@ -39,6 +122,7 @@ function DialogueUI.Create(playerGui: PlayerGui)
 	gui.ResetOnSpawn = false
 	gui.IgnoreGuiInset = true
 	gui.DisplayOrder = 40
+	gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 	gui.Enabled = false
 	gui.Parent = playerGui
 
@@ -79,17 +163,15 @@ function DialogueUI.Create(playerGui: PlayerGui)
 	corner(portrait, 10)
 	local portStroke = stroke(portrait, Color3.fromRGB(248, 175, 45), 2)
 
-	local avatarCircle = Instance.new("TextLabel")
+	local avatarCircle = Instance.new("Frame")
+	avatarCircle.Name = "PixelPortrait"
 	avatarCircle.Size = UDim2.new(0, 66, 0, 66)
 	avatarCircle.Position = UDim2.new(0.5, -33, 0, 12)
-	avatarCircle.BackgroundColor3 = Color3.fromRGB(248, 175, 45)
-	avatarCircle.Font = Enum.Font.GothamBlack
-	avatarCircle.Text = "WR"
-	avatarCircle.TextColor3 = Color3.fromRGB(16, 18, 26)
-	avatarCircle.TextSize = 26
+	avatarCircle.BackgroundColor3 = Color3.fromRGB(18, 22, 34)
+	avatarCircle.BorderSizePixel = 0
 	avatarCircle.ZIndex = 4
 	avatarCircle.Parent = portrait
-	corner(avatarCircle, 33)
+	stroke(avatarCircle, Color3.fromRGB(248, 175, 45), 2)
 
 	local roleLbl = Instance.new("TextLabel")
 	roleLbl.Size = UDim2.new(1, -8, 0, 34)
@@ -235,7 +317,6 @@ function DialogueUI.Create(playerGui: PlayerGui)
 			portrait.Position = UDim2.fromOffset(10, 12)
 			avatarCircle.Size = UDim2.fromOffset(48, 48)
 			avatarCircle.Position = UDim2.new(0.5, -24, 0, 8)
-			avatarCircle.TextSize = 20
 			roleLbl.Size = UDim2.new(1, -6, 0, 28)
 			roleLbl.Position = UDim2.new(0, 3, 1, -30)
 			roleLbl.TextSize = 9
@@ -272,7 +353,6 @@ function DialogueUI.Create(playerGui: PlayerGui)
 			portrait.Position = UDim2.new(0, 10, 0.5, -math.floor((boxH - 20) / 2))
 			avatarCircle.Size = UDim2.fromOffset(52, 52)
 			avatarCircle.Position = UDim2.new(0.5, -26, 0, 8)
-			avatarCircle.TextSize = 21
 			roleLbl.Size = UDim2.new(1, -6, 0, 28)
 			roleLbl.Position = UDim2.new(0, 3, 1, -30)
 			roleLbl.TextSize = 9
@@ -310,7 +390,6 @@ function DialogueUI.Create(playerGui: PlayerGui)
 			portrait.Position = UDim2.new(0, 14, 0.5, -63)
 			avatarCircle.Size = UDim2.fromOffset(66, 66)
 			avatarCircle.Position = UDim2.new(0.5, -33, 0, 12)
-			avatarCircle.TextSize = 26
 			roleLbl.Size = UDim2.new(1, -8, 0, 34)
 			roleLbl.Position = UDim2.new(0, 4, 1, -38)
 			roleLbl.TextSize = 10
@@ -381,8 +460,11 @@ function DialogueUI.Create(playerGui: PlayerGui)
 
 		boxStroke.Color = accent
 		portStroke.Color = accent
-		avatarCircle.BackgroundColor3 = accent
-		avatarCircle.Text = sp.Initials or "??"
+		local pStroke = avatarCircle:FindFirstChildOfClass("UIStroke")
+		if pStroke then
+			pStroke.Color = accent
+		end
+		renderPixelPortrait(avatarCircle, line.Speaker, accent)
 		roleLbl.Text = sp.Role or "RACER"
 		speakerLbl.Text = sp.Name or line.Speaker
 		speakerLbl.TextColor3 = accent

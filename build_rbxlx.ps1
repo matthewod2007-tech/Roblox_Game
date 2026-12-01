@@ -189,55 +189,10 @@ $Indent</Item>
 }
 
 # ---------------------------------------------------------------------
-# STATIC STUDIO PREVIEW WORKSPACE (Alpine Frost Highway)
+# MINIMAL WORKSPACE (Game renders 100% in 2D Pixel Art via PixelWorld2D!)
 # ---------------------------------------------------------------------
 $worldPartList = [System.Collections.Generic.List[string]]::new()
-
-# 4-lane medium-charcoal winter highway asphalt
-$worldPartList.Add((New-PartXml -Name "AsphaltTrack"       -Size @(1900, 1, 42)     -Pos @(770, -0.5, 0)      -Rgb @(74, 78, 86)    -Material 816))
-
-# Subtle horizontal rubberized lane wear strips & shoulder shading bands
-$worldPartList.Add((New-PartXml -Name "LaneWear1"          -Size @(1880, 0.04, 5.8) -Pos @(770, 0.02, -15.2)  -Rgb @(64, 68, 76)    -Material 272 -CanCollide $false))
-$worldPartList.Add((New-PartXml -Name "LaneWear2"          -Size @(1880, 0.04, 5.8) -Pos @(770, 0.02, -5.2)   -Rgb @(62, 66, 74)    -Material 272 -CanCollide $false))
-$worldPartList.Add((New-PartXml -Name "LaneWear3"          -Size @(1880, 0.04, 5.8) -Pos @(770, 0.02, 5.2)    -Rgb @(62, 66, 74)    -Material 272 -CanCollide $false))
-$worldPartList.Add((New-PartXml -Name "LaneWear4"          -Size @(1880, 0.04, 5.8) -Pos @(770, 0.02, 15.2)   -Rgb @(64, 68, 76)    -Material 272 -CanCollide $false))
-$worldPartList.Add((New-PartXml -Name "ShoulderBandNorth"  -Size @(1880, 0.04, 2.0) -Pos @(770, 0.02, -19.8)  -Rgb @(88, 93, 102)   -Material 272 -CanCollide $false))
-$worldPartList.Add((New-PartXml -Name "ShoulderBandSouth"  -Size @(1880, 0.04, 2.0) -Pos @(770, 0.02, 19.8)   -Rgb @(88, 93, 102)   -Material 272 -CanCollide $false))
-
-# Crisp solid white outer highway border lines
-$worldPartList.Add((New-PartXml -Name "LaneEdgeNorth"      -Size @(1800, 0.06, 0.7) -Pos @(800, 0.04, -20.2)  -Rgb @(244, 248, 255) -Material 272 -CanCollide $false))
-$worldPartList.Add((New-PartXml -Name "LaneEdgeSouth"      -Size @(1800, 0.06, 0.7) -Pos @(800, 0.04, 20.2)   -Rgb @(244, 248, 255) -Material 272 -CanCollide $false))
-
-# 3 rows of crisp white dashed highway lane dividers (Z = -10.2, 0, +10.2)
-$dashRows = @(-10.2, 0.0, 10.2)
-for ($dx = -40; $dx -le 1640; $dx += 38) {
-    foreach ($dz in $dashRows) {
-        $worldPartList.Add((New-PartXml -Name ("LaneDash_{0}_{1}" -f $dx, [int]$dz) -Size @(13.5, 0.06, 0.55) -Pos @($dx, 0.045, $dz) -Rgb @(238, 243, 252) -Material 272 -CanCollide $false))
-    }
-}
-
-# North (far / top) layered snowbank & steel highway guardrail
-$worldPartList.Add((New-PartXml -Name "SnowShoulderNorth"    -Size @(1900, 0.45, 4.2)  -Pos @(770, 0.22, -23.1)  -Rgb @(234, 241, 250) -Material 272))
-$worldPartList.Add((New-PartXml -Name "SnowCurbNorth"        -Size @(1900, 1.0, 1.8)   -Pos @(770, 0.5, -25.5)   -Rgb @(200, 213, 232) -Material 272))
-$worldPartList.Add((New-PartXml -Name "BackGuardrailBase"    -Size @(1860, 1.5, 1.4)   -Pos @(790, 0.75, -26.8)  -Rgb @(168, 180, 196) -Material 816))
-$worldPartList.Add((New-PartXml -Name "BackGuardrailBeam"    -Size @(1860, 0.95, 0.45) -Pos @(790, 1.95, -25.9)  -Rgb @(206, 216, 228) -Material 1088))
-$worldPartList.Add((New-PartXml -Name "BackGuardrailSnowCap" -Size @(1860, 0.65, 1.9)  -Pos @(790, 2.65, -26.9)  -Rgb @(246, 250, 255) -Material 272))
-$worldPartList.Add((New-PartXml -Name "SnowBankNorthMid"     -Size @(1950, 3.2, 11.0)  -Pos @(770, 1.6, -33.0)   -Rgb @(238, 244, 252) -Material 272))
-$worldPartList.Add((New-PartXml -Name "SnowBankNorthShadow"  -Size @(1950, 4.2, 3.0)   -Pos @(770, 2.1, -39.5)   -Rgb @(196, 211, 232) -Material 272))
-$worldPartList.Add((New-PartXml -Name "GroundNorthSnow"      -Size @(1950, 4.0, 220)   -Pos @(770, 0.5, -148)    -Rgb @(226, 236, 248) -Material 272))
-
-# South (near / foreground) layered snowbank & low steel highway shoulder rail
-$worldPartList.Add((New-PartXml -Name "SnowShoulderSouth"    -Size @(1900, 0.36, 4.4)  -Pos @(770, 0.18, 23.2)   -Rgb @(236, 243, 252) -Material 272))
-$worldPartList.Add((New-PartXml -Name "FrontGuardrailBeam"   -Size @(1860, 0.72, 0.4)  -Pos @(790, 1.02, 24.9)   -Rgb @(196, 206, 220) -Material 1088 -CanCollide $false))
-$worldPartList.Add((New-PartXml -Name "SnowBankSouthFront"   -Size @(1950, 1.45, 7.6)  -Pos @(770, 0.72, 28.8)   -Rgb @(246, 250, 255) -Material 272))
-$worldPartList.Add((New-PartXml -Name "SnowBankSouthShadow"  -Size @(1950, 1.8, 3.2)   -Pos @(770, 0.9, 33.8)    -Rgb @(200, 214, 234) -Material 272))
-$worldPartList.Add((New-PartXml -Name "GroundSouthSnow"      -Size @(1950, 2.0, 90)    -Pos @(770, -0.1, 78)     -Rgb @(226, 236, 248) -Material 272))
-
-# Start Line Pad & Trackside Christmas Tree
-$worldPartList.Add((New-PartXml -Name "StartLinePad"         -Size @(2.2, 0.08, 40.4)  -Pos @(0, 0.05, 0)        -Rgb @(248, 250, 255) -Material 272 -CanCollide $false))
-$worldPartList.Add((New-PartXml -Name "TreePole"             -Size @(0.65, 11.5, 0.65) -Pos @(11, 5.75, -22.2)   -Rgb @(110, 118, 132) -Material 1088 -CanCollide $false))
-$worldPartList.Add((New-PartXml -Name "TreeHead"             -Size @(1.2, 5.2, 1.8)    -Pos @(11, 9.6, -22.2)    -Rgb @(38, 42, 52)    -Material 1088 -CanCollide $false))
-
+$worldPartList.Add((New-PartXml -Name "PlayerHoldingPad" -Size @(30, 1, 30) -Pos @(0, 200, 0) -Rgb @(16, 20, 30) -Material 272 -Transparency 1.0))
 $worldParts = $worldPartList -join "`n"
 
 # ---------------------------------------------------------------------
