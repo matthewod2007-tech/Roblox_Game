@@ -22,7 +22,21 @@
         "GetTournamentState": { "$className": "RemoteFunction" },
         "AbandonTournament": { "$className": "RemoteFunction" },
         "StartStoryEvent": { "$className": "RemoteFunction" },
-        "GetStorySeriesState": { "$className": "RemoteFunction" }
+        "GetStorySeriesState": { "$className": "RemoteFunction" },
+        "GetLiveOpsState": { "$className": "RemoteFunction" },
+        "ClaimOnboarding": { "$className": "RemoteFunction" },
+        "ClaimDailyStreak": { "$className": "RemoteFunction" },
+        "ClaimPlaytimeGift": { "$className": "RemoteFunction" },
+        "ClaimContract": { "$className": "RemoteFunction" },
+        "RedeemCode": { "$className": "RemoteFunction" },
+        "ClaimGroupReward": { "$className": "RemoteFunction" },
+        "ClaimSeasonTier": { "$className": "RemoteFunction" },
+        "OpenCrate": { "$className": "RemoteFunction" },
+        "RequestStudioTestPurchase": { "$className": "RemoteFunction" },
+        "GetLeaderboards": { "$className": "RemoteFunction" },
+        "StartTestDrive": { "$className": "RemoteFunction" },
+        "ServerAnnouncement": { "$className": "RemoteEvent" },
+        "ProfileUpdated": { "$className": "RemoteEvent" }
       }
     },
     "ServerScriptService": {

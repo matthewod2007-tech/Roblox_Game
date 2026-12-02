@@ -1,11 +1,12 @@
 # Pixel Drag Racer — Agent Instructions
 
-@[Project Status](PROJECT_STATUS.md)
+@[Vault Index](index.md)
 
 ## Workspace Rules
-1. **Context Loading:** `PROJECT_STATUS.md` is automatically inlined above. For full deep-dive documentation on features, UI layout, and controls, read `WHAT_WE_BUILT.txt` on demand.
+1. **Obsidian-First Context (Low Token Usage):** Only `index.md` is auto-loaded above. Read individual Obsidian vault notes (`CONTEXT_MEMORY.md`, `01`–`06`) **on demand** for the task at hand. Avoid reading bulky archives (`PROJECT_STATUS.md`, `IMPLEMENTATION_PLAN.md`, `WHAT_WE_BUILT.txt`) unless explicitly needed.
 2. **Rebuild After Script Edits:** Whenever you modify any `.luau` file in `src/`, rebuild `PixelDragRacer.rbxlx` by running:
    ```powershell
-   powershell -ExecutionPolicy Bypass -File C:\Users\matth\PixelDragRacer\build_rbxlx.ps1
+   powershell -ExecutionPolicy Bypass -File .\build_rbxlx.ps1
    ```
-3. **Keep Status Current:** After completing meaningful code changes, new features, or bug fixes, update `PROJECT_STATUS.md` (and `WHAT_WE_BUILT.txt` if major architecture/features changed) with the latest state and timestamp.
+   (Use `.\scripts\verify.ps1` for build + verification.)
+3. **Keep the Vault Current:** After meaningful code changes, new features, or bug fixes, update the relevant concise Obsidian note (`CONTEXT_MEMORY.md` / `01`–`06`) so future sessions don't need to re-read source files. Update `PROJECT_STATUS.md` only for major milestones.

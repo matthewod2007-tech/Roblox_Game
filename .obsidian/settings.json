@@ -1,0 +1,32 @@
+{
+  "app": {
+    "theme": "dark",
+    "locale": "en-US"
+  },
+  "editor": {
+    "fontFamily": "JetBrains Mono",
+    "fontSize": 14,
+    "lineHeight": 1.6,
+    "paragraphSpacing": 15,
+    "wordWrap": true,
+    "spellcheck": false
+  },
+  "files": {
+    "showDoubleFiles": true,
+    "showEmptyNotes": true,
+    "ignoredFiles": [
+      ".DS_Store",
+      "Thumbs.db",
+      "*.rbxlx",
+      "*.rbxl"
+    ],
+    "utf8": true
+  },
+  "vault": {
+    "alias": "Pixel Drag Racer"
+  },
+  "frontmatter": {
+    "enabled": true,
+    "template": ""
+  }
+}

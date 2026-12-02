@@ -12,6 +12,8 @@ local InputResponsive = require(script.Parent:WaitForChild("InputResponsive"))
 
 local GarageUI = {}
 
+export type PanelScene = "GARAGE" | "SHOP" | "STORY" | "RACEHUB"
+
 export type GarageCallbacks = {
 	OnStartRace: (opponentId: string, trackId: string, distanceName: string, isAuto: boolean) -> (),
 	OnStartQuickRace: ((trackId: string, distanceName: string, isAuto: boolean) -> ())?,
@@ -20,12 +22,19 @@ export type GarageCallbacks = {
 	OnRaceTournamentHeat: ((isAuto: boolean) -> ())?,
 	OnAbandonTournament: (() -> ())?,
 	OnSelectTrack: ((trackId: string) -> ())?,
-	OnBuyOrEquipUpgrade: (category: string, upgradeId: string) -> (),
+	OnBuyUpgrade: (category: string, upgradeId: string, carId: string?) -> (),
+	OnEquipUpgrade: (category: string, upgradeId: string, carId: string?) -> (),
 	OnBuyOrSelectCar: (carId: string) -> (),
+	OnPreviewCar: ((carId: string?) -> ())?,
+	OnTestDriveCar: ((carId: string) -> ())?,
+	OnShortOnCash: ((itemName: string, price: number) -> ())?,
+	OnOpenLiveOps: ((modal: string, subTab: string?) -> ())?,
 	OnSellCar: ((carId: string) -> ())?,
 	OnUpdateCosmetics: (cosmetics: any) -> (),
 	OnUpdateTuning: (tuning: any) -> (),
 	OnStartDyno: () -> (),
+	OnBackToMenu: (() -> ())?,
+	OnNavigateScene: ((scene: PanelScene, tab: string?) -> ())?,
 	OnToggleMute: (() -> boolean)?,
 }
 
@@ -59,14 +68,16 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 	gui.IgnoreGuiInset = true
 	gui.DisplayOrder = 10
 	gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-	gui.Enabled = true
+	gui.Enabled = false
 	gui.Parent = playerGui
 
 	local safeRoot = InputResponsive.CreateSafeRoot(gui)
 
 	local currentProfile: any = GameConfig.CreateDefaultProfile()
+	local currentScene: PanelScene = "GARAGE"
 	local activeTab: string? = nil
 	local selectedPartCategory = "Engine"
+	local shopPartCarId: string? = nil
 	local selectedTrackId = "alpine_highway"
 	local selectedDistance = "1/4 Mile"
 	local isAutoTrans = false
@@ -76,117 +87,18 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 	local activeStorySeries: any = nil
 	local activeTournament: any = nil
 	local selectedClassFilter = "ALL"
+	local previewedCarId: string? = nil
 	local carouselIndex = 1
 	local confirmSellCarId: string? = nil
 	local panel: Frame
 	local bracketPrimaryBtn: TextButton? = nil
 	local updateDockHighlights: (() -> ())? = nil
 
-	-----------------------------------------------------------------
-	-- TOP HEADER BAR
-	-----------------------------------------------------------------
-	local topBar = Instance.new("Frame")
-	topBar.Name = "TopBar"
-	topBar.Size = UDim2.new(1, 0, 0, 62)
-	topBar.Position = UDim2.new(0, 0, 0, 0)
-	topBar.BackgroundColor3 = Color3.fromRGB(16, 19, 28)
-	topBar.BackgroundTransparency = 0.08
-	topBar.Parent = safeRoot
-	corner(topBar, 12)
-	stroke(topBar, Color3.fromRGB(62, 74, 102), 2)
-
-	local titleLbl = Instance.new("TextLabel")
-	titleLbl.Size = UDim2.new(0.32, -16, 0, 30)
-	titleLbl.Position = UDim2.new(0, 14, 0, 5)
-	titleLbl.BackgroundTransparency = 1
-	titleLbl.Font = Enum.Font.GothamBlack
-	titleLbl.TextXAlignment = Enum.TextXAlignment.Left
-	titleLbl.TextTruncate = Enum.TextTruncate.AtEnd
-	titleLbl.Text = "PIXEL DRAG RACER"
-	titleLbl.TextColor3 = Color3.fromRGB(255, 210, 65)
-	titleLbl.TextSize = 20
-	titleLbl.Parent = topBar
-
-	local subStatsLbl = Instance.new("TextLabel")
-	subStatsLbl.Size = UDim2.new(0.34, -16, 0, 18)
-	subStatsLbl.Position = UDim2.new(0, 14, 0, 37)
-	subStatsLbl.BackgroundTransparency = 1
-	subStatsLbl.Font = Enum.Font.Code
-	subStatsLbl.TextXAlignment = Enum.TextXAlignment.Left
-	subStatsLbl.TextTruncate = Enum.TextTruncate.AtEnd
-	subStatsLbl.Text = "WINS: 0  |  BEST 1/4: --"
-	subStatsLbl.TextColor3 = Color3.fromRGB(160, 175, 205)
-	subStatsLbl.TextSize = 12
-	subStatsLbl.Parent = topBar
-
-	-- Car Class + HP Card
-	local carBadge = Instance.new("TextLabel")
-	carBadge.Size = UDim2.new(0.38, 0, 0, 40)
-	carBadge.Position = UDim2.new(0.35, 0, 0.5, -20)
-	carBadge.BackgroundColor3 = Color3.fromRGB(24, 29, 44)
-	carBadge.Font = Enum.Font.Code
-	carBadge.TextTruncate = Enum.TextTruncate.AtEnd
-	carBadge.Text = "[D] CIVIC HATCH '92 | 175 HP | 2350 LBS"
-	carBadge.TextColor3 = Color3.fromRGB(235, 240, 255)
-	carBadge.TextSize = 13
-	carBadge.Parent = topBar
-	corner(carBadge, 8)
-	stroke(carBadge, Color3.fromRGB(80, 96, 130), 1.5)
-	local carBadgePad = Instance.new("UIPadding")
-	carBadgePad.PaddingLeft = UDim.new(0, 8)
-	carBadgePad.PaddingRight = UDim.new(0, 8)
-	carBadgePad.Parent = carBadge
-
-	-- Mute Audio Button (Right Top)
-	local muteBtn = Instance.new("TextButton")
-	muteBtn.Name = "MuteBtn"
-	muteBtn.AnchorPoint = Vector2.new(1, 0.5)
-	muteBtn.Size = UDim2.fromOffset(44, 40)
-	muteBtn.Position = UDim2.new(1, -10, 0.5, 0)
-	muteBtn.BackgroundColor3 = Color3.fromRGB(34, 40, 58)
-	muteBtn.Font = Enum.Font.GothamBlack
-	muteBtn.Text = "SFX"
-	muteBtn.TextColor3 = Color3.fromRGB(130, 240, 165)
-	muteBtn.TextSize = 11
-	muteBtn.Selectable = true
-	muteBtn.Parent = topBar
-	corner(muteBtn, 9)
-	stroke(muteBtn, Color3.fromRGB(78, 92, 122), 1.5)
-	muteBtn.Activated:Connect(function()
-		if callbacks.OnToggleMute then
-			local muted = callbacks.OnToggleMute()
-			muteBtn.Text = if muted then "MUTE" else "SFX"
-			muteBtn.TextColor3 = if muted then Color3.fromRGB(255, 105, 115) else Color3.fromRGB(130, 240, 165)
-		end
-	end)
-
-	-- Cash Pill (Right Top, left of Mute)
-	local cashLbl = Instance.new("TextLabel")
-	cashLbl.AnchorPoint = Vector2.new(1, 0.5)
-	cashLbl.Size = UDim2.fromOffset(164, 40)
-	cashLbl.Position = UDim2.new(1, -62, 0.5, 0)
-	cashLbl.BackgroundColor3 = Color3.fromRGB(24, 62, 42)
-	cashLbl.Font = Enum.Font.Code
-	cashLbl.Text = "$3,500"
-	cashLbl.TextColor3 = Color3.fromRGB(95, 250, 145)
-	cashLbl.TextScaled = true
-	cashLbl.Parent = topBar
-	corner(cashLbl, 10)
-	stroke(cashLbl, Color3.fromRGB(65, 195, 115), 2)
-	local cashPad = Instance.new("UIPadding")
-	cashPad.PaddingLeft = UDim.new(0, 6)
-	cashPad.PaddingRight = UDim.new(0, 6)
-	cashPad.Parent = cashLbl
-	local cashMax = Instance.new("UITextSizeConstraint")
-	cashMax.MinTextSize = 11
-	cashMax.MaxTextSize = 22
-	cashMax.Parent = cashLbl
-
-	-- Toast notification banner
+	-- Toast notification banner (TopBarUI now hosts the slim auto-hiding top status bar!)
 	local toastLbl = Instance.new("TextLabel")
 	toastLbl.AnchorPoint = Vector2.new(0.5, 0)
 	toastLbl.Size = UDim2.new(0, 420, 0, 32)
-	toastLbl.Position = UDim2.new(0.5, 0, 0, 70)
+	toastLbl.Position = UDim2.new(0.5, 0, 0, 10)
 	toastLbl.BackgroundColor3 = Color3.fromRGB(22, 28, 42)
 	toastLbl.Font = Enum.Font.GothamBold
 	toastLbl.Text = ""
@@ -203,7 +115,7 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 	local dynoCard = Instance.new("Frame")
 	dynoCard.AnchorPoint = Vector2.new(0.5, 0)
 	dynoCard.Size = UDim2.new(0, 360, 0, 116)
-	dynoCard.Position = UDim2.new(0.5, 0, 0, 74)
+	dynoCard.Position = UDim2.new(0.5, 0, 0, 14)
 	dynoCard.BackgroundColor3 = Color3.fromRGB(16, 20, 30)
 	dynoCard.BackgroundTransparency = 0.08
 	dynoCard.Visible = false
@@ -1275,12 +1187,284 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 		end
 	end
 
-	local function buildPartsPanel()
+	-- Shared spec-line formatter for upgrade part cards
+	local function formatPartSpecs(item: any): string
+		local specs = {}
+		if item.HP and item.HP > 0 then
+			table.insert(specs, "+" .. item.HP .. " HP")
+		end
+		if item.MaxPSI and item.MaxPSI > 0 then
+			table.insert(specs, item.MaxPSI .. " PSI")
+		end
+		if item.Grip and item.Grip > 0 then
+			table.insert(specs, string.format("+%.0f%% GRIP", item.Grip * 100))
+		end
+		if item.Redline and item.Redline > 0 then
+			table.insert(specs, "+" .. item.Redline .. " RPM")
+		end
+		if item.HasTwoStep then
+			table.insert(specs, "2-STEP")
+		end
+		if item.Weight and item.Weight ~= 0 then
+			table.insert(specs, string.format("%+d LBS", item.Weight))
+		end
+		if item.ShotHP and item.ShotHP > 0 then
+			table.insert(specs, "+" .. item.ShotHP .. " NOS HP")
+		end
+		if item.LaunchTransfer and item.LaunchTransfer > 0 then
+			table.insert(specs, string.format("+%.0f%% LAUNCH", item.LaunchTransfer * 100))
+		end
+		if item.FlameScale and item.FlameScale > 1.0 then
+			table.insert(specs, string.format("%.1fx FLAME", item.FlameScale))
+		end
+		if #specs == 0 then
+			table.insert(specs, "Factory Standard")
+		end
+		return table.concat(specs, "  |  ")
+	end
+
+	-- GARAGE: Install / Equip owned parts for the active car (Pixel Car Racer style)
+	local function buildInstallPartsPanel()
 		local activeCar = GameConfig.GetCarById(currentProfile.SelectedCar)
 		local slot = GameConfig.GetCarSlot(currentProfile)
-		panelTitle.Text = "PARTS: " .. string.upper(activeCar.Name)
+		panelTitle.Text = "INSTALL PARTS: " .. string.upper(activeCar.Name)
 
-		-- Category selector row (2 rows of 4 for all 8 categories!)
+		-- Category selector grid (2 rows of 4 for all 8 categories) with owned count
+		local catGrid = Instance.new("Frame")
+		catGrid.Size = UDim2.new(1, -4, 0, 74)
+		catGrid.BackgroundTransparency = 1
+		catGrid.Parent = panelBody
+
+		for idx, cat in ipairs(GameConfig.UPGRADE_CATEGORIES) do
+			local col = (idx - 1) % 4
+			local row = math.floor((idx - 1) / 4)
+			local catParts = GameConfig.UPGRADES[cat] or {}
+			local ownedCount = 0
+			local hasUninstalled = false
+			for _, it in ipairs(catParts) do
+				if slot.OwnedUpgrades[it.Id] == true then
+					ownedCount += 1
+					if slot.Equipped[cat] ~= it.Id and (it.Price or 0) > 0 then
+						hasUninstalled = true
+					end
+				end
+			end
+
+			local b = Instance.new("TextButton")
+			b.Size = UDim2.new(0.24, 0, 0, 32)
+			b.Position = UDim2.new(col * 0.253, 0, 0, row * 38)
+			local active = (cat == selectedPartCategory)
+			b.BackgroundColor3 = if active
+				then Color3.fromRGB(245, 175, 45)
+				elseif hasUninstalled then Color3.fromRGB(40, 62, 92)
+				else Color3.fromRGB(32, 38, 54)
+			b.Font = Enum.Font.GothamBold
+			b.Text = string.format("%s (%d)", string.upper(string.sub(cat, 1, 5)), ownedCount)
+			b.TextColor3 = if active then Color3.fromRGB(18, 20, 28) else Color3.fromRGB(210, 220, 240)
+			b.TextSize = 10
+			b.Parent = catGrid
+			corner(b, 7)
+			if hasUninstalled and not active then
+				stroke(b, Color3.fromRGB(90, 195, 255), 1.5)
+			end
+			b.Activated:Connect(function()
+				selectedPartCategory = cat
+				renderActivePanel()
+			end)
+		end
+
+		local parts = GameConfig.UPGRADES[selectedPartCategory] or {}
+		local equippedId = slot.Equipped[selectedPartCategory]
+		local shownOwned = 0
+
+		for _, item in ipairs(parts) do
+			local owned = slot.OwnedUpgrades[item.Id] == true
+			if not owned then
+				continue
+			end
+			shownOwned += 1
+			local equipped = (equippedId == item.Id)
+
+			local card = Instance.new("Frame")
+			card.Size = UDim2.new(1, -4, 0, 76)
+			card.BackgroundColor3 = if equipped then Color3.fromRGB(26, 48, 42) else Color3.fromRGB(24, 29, 44)
+			card.Parent = panelBody
+			corner(card, 9)
+			stroke(card, if equipped then Color3.fromRGB(70, 220, 130) else Color3.fromRGB(70, 115, 195), 1.5)
+
+			local nameLbl = Instance.new("TextLabel")
+			nameLbl.Size = UDim2.new(0.65, 0, 0, 26)
+			nameLbl.Position = UDim2.new(0, 12, 0, 10)
+			nameLbl.BackgroundTransparency = 1
+			nameLbl.Font = Enum.Font.GothamBold
+			nameLbl.TextXAlignment = Enum.TextXAlignment.Left
+			nameLbl.Text = item.Name
+			nameLbl.TextColor3 = Color3.fromRGB(242, 246, 255)
+			nameLbl.TextSize = 15
+			nameLbl.Parent = card
+
+			local specLbl = Instance.new("TextLabel")
+			specLbl.Size = UDim2.new(0.65, 0, 0, 24)
+			specLbl.Position = UDim2.new(0, 12, 0, 40)
+			specLbl.BackgroundTransparency = 1
+			specLbl.Font = Enum.Font.Code
+			specLbl.TextXAlignment = Enum.TextXAlignment.Left
+			specLbl.Text = formatPartSpecs(item)
+			specLbl.TextColor3 = Color3.fromRGB(140, 205, 255)
+			specLbl.TextSize = 12
+			specLbl.Parent = card
+
+			local actBtn = Instance.new("TextButton")
+			actBtn.AnchorPoint = Vector2.new(1, 0.5)
+			actBtn.Size = UDim2.new(0.29, 0, 0, 42)
+			actBtn.Position = UDim2.new(1, -8, 0.5, 0)
+			actBtn.Font = Enum.Font.GothamBlack
+			actBtn.TextSize = 12
+			actBtn.Parent = card
+			corner(actBtn, 8)
+
+			if equipped then
+				actBtn.BackgroundColor3 = Color3.fromRGB(45, 140, 85)
+				actBtn.Text = "INSTALLED ✓"
+				actBtn.TextColor3 = Color3.fromRGB(230, 255, 240)
+			else
+				actBtn.BackgroundColor3 = Color3.fromRGB(58, 124, 225)
+				actBtn.Text = "INSTALL"
+				actBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+			end
+
+			actBtn.Activated:Connect(function()
+				if not equipped then
+					callbacks.OnEquipUpgrade(selectedPartCategory, item.Id, currentProfile.SelectedCar)
+				end
+			end)
+		end
+
+		if shownOwned <= 1 then
+			local hintCard = Instance.new("Frame")
+			hintCard.Size = UDim2.new(1, -4, 0, 48)
+			hintCard.BackgroundColor3 = Color3.fromRGB(22, 26, 38)
+			hintCard.Parent = panelBody
+			stroke(hintCard, Color3.fromRGB(56, 68, 96), 1.5)
+
+			local hintLbl = Instance.new("TextLabel")
+			hintLbl.Size = UDim2.new(1, -16, 1, 0)
+			hintLbl.Position = UDim2.fromOffset(8, 0)
+			hintLbl.BackgroundTransparency = 1
+			hintLbl.Font = Enum.Font.Code
+			hintLbl.TextWrapped = true
+			hintLbl.Text = "No aftermarket " .. selectedPartCategory .. " parts in inventory yet. Buy upgrades at the Car Shop!"
+			hintLbl.TextColor3 = Color3.fromRGB(178, 194, 224)
+			hintLbl.TextSize = 11
+			hintLbl.Parent = hintCard
+		end
+
+		local shopLinkBtn = Instance.new("TextButton")
+		shopLinkBtn.Size = UDim2.new(1, -4, 0, 42)
+		shopLinkBtn.BackgroundColor3 = Color3.fromRGB(38, 152, 82)
+		shopLinkBtn.Font = Enum.Font.GothamBlack
+		shopLinkBtn.Text = "BUY MORE PARTS AT CAR SHOP →"
+		shopLinkBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+		shopLinkBtn.TextSize = 13
+		shopLinkBtn.Parent = panelBody
+		stroke(shopLinkBtn, Color3.fromRGB(102, 232, 146), 1.5)
+		shopLinkBtn.Activated:Connect(function()
+			if callbacks.OnNavigateScene then
+				callbacks.OnNavigateScene("SHOP", "PARTS_STORE")
+			end
+		end)
+	end
+
+	-- CAR SHOP: Buy parts for any owned car (goes to inventory; install in Garage!)
+	local function buildPartsStorePanel()
+		local ownedList = {}
+		for _, car in ipairs(GameConfig.CARS) do
+			local isOwned = (currentProfile.GarageSlots and currentProfile.GarageSlots[car.Id] ~= nil)
+				or (currentProfile.OwnedCars and currentProfile.OwnedCars[car.Id] == true)
+			if isOwned then
+				table.insert(ownedList, car)
+			end
+		end
+		if #ownedList == 0 then
+			table.insert(ownedList, GameConfig.CARS[1])
+		end
+
+		-- Resolve currently targeted car in the Parts Store ◀ CAR ▶ switcher
+		local targetIdx = 1
+		local desiredId = shopPartCarId or currentProfile.SelectedCar
+		for idx, c in ipairs(ownedList) do
+			if c.Id == desiredId then
+				targetIdx = idx
+				break
+			end
+		end
+		local targetCar = ownedList[targetIdx]
+		shopPartCarId = targetCar.Id
+		local slot = GameConfig.GetCarSlot(currentProfile, targetCar.Id)
+
+		panelTitle.Text = "PARTS STORE"
+
+		-- ◀ CAR ▶ Target Car Switcher Card
+		local carBar = Instance.new("Frame")
+		carBar.Size = UDim2.new(1, -4, 0, 46)
+		carBar.BackgroundColor3 = Color3.fromRGB(22, 32, 48)
+		carBar.Parent = panelBody
+		stroke(carBar, Color3.fromRGB(74, 158, 240), 1.5)
+
+		local prevCarBtn = Instance.new("TextButton")
+		prevCarBtn.Size = UDim2.fromOffset(36, 36)
+		prevCarBtn.Position = UDim2.fromOffset(5, 5)
+		prevCarBtn.BackgroundColor3 = Color3.fromRGB(40, 52, 76)
+		prevCarBtn.Font = Enum.Font.GothamBlack
+		prevCarBtn.Text = "◀"
+		prevCarBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+		prevCarBtn.TextSize = 14
+		prevCarBtn.Parent = carBar
+		prevCarBtn.Activated:Connect(function()
+			local nextIdx = if targetIdx <= 1 then #ownedList else (targetIdx - 1)
+			shopPartCarId = ownedList[nextIdx].Id
+			renderActivePanel()
+		end)
+
+		local nextCarBtn = Instance.new("TextButton")
+		nextCarBtn.AnchorPoint = Vector2.new(1, 0)
+		nextCarBtn.Size = UDim2.fromOffset(36, 36)
+		nextCarBtn.Position = UDim2.new(1, -5, 0, 5)
+		nextCarBtn.BackgroundColor3 = Color3.fromRGB(40, 52, 76)
+		nextCarBtn.Font = Enum.Font.GothamBlack
+		nextCarBtn.Text = "▶"
+		nextCarBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+		nextCarBtn.TextSize = 14
+		nextCarBtn.Parent = carBar
+		nextCarBtn.Activated:Connect(function()
+			local nextIdx = if targetIdx >= #ownedList then 1 else (targetIdx + 1)
+			shopPartCarId = ownedList[nextIdx].Id
+			renderActivePanel()
+		end)
+
+		local carTag = Instance.new("TextLabel")
+		carTag.Size = UDim2.new(1, -92, 0, 16)
+		carTag.Position = UDim2.fromOffset(46, 4)
+		carTag.BackgroundTransparency = 1
+		carTag.Font = Enum.Font.Code
+		carTag.Text = string.format("SHOPPING FOR (%d/%d) — INSTALL IN GARAGE", targetIdx, #ownedList)
+		carTag.TextColor3 = Color3.fromRGB(130, 210, 255)
+		carTag.TextSize = 10
+		carTag.TextTruncate = Enum.TextTruncate.AtEnd
+		carTag.Parent = carBar
+
+		local carNameLbl = Instance.new("TextLabel")
+		carNameLbl.Size = UDim2.new(1, -92, 0, 22)
+		carNameLbl.Position = UDim2.fromOffset(46, 20)
+		carNameLbl.BackgroundTransparency = 1
+		carNameLbl.Font = Enum.Font.GothamBlack
+		carNameLbl.Text = string.upper(targetCar.Name) .. (if targetCar.Id == currentProfile.SelectedCar then " (ACTIVE)" else "")
+		carNameLbl.TextColor3 = Color3.fromRGB(255, 228, 92)
+		carNameLbl.TextSize = 13
+		carNameLbl.TextTruncate = Enum.TextTruncate.AtEnd
+		carNameLbl.Parent = carBar
+
+		-- Category selector row (2 rows of 4 for all 8 categories)
 		local catGrid = Instance.new("Frame")
 		catGrid.Size = UDim2.new(1, -4, 0, 74)
 		catGrid.BackgroundTransparency = 1
@@ -1315,10 +1499,10 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 
 			local card = Instance.new("Frame")
 			card.Size = UDim2.new(1, -4, 0, 76)
-			card.BackgroundColor3 = if equipped then Color3.fromRGB(26, 48, 42) else Color3.fromRGB(24, 29, 44)
+			card.BackgroundColor3 = if equipped then Color3.fromRGB(24, 42, 38) elseif owned then Color3.fromRGB(24, 34, 48) else Color3.fromRGB(24, 29, 44)
 			card.Parent = panelBody
 			corner(card, 9)
-			stroke(card, if equipped then Color3.fromRGB(70, 220, 130) else Color3.fromRGB(56, 66, 92), 1.5)
+			stroke(card, if equipped then Color3.fromRGB(70, 220, 130) elseif owned then Color3.fromRGB(90, 155, 225) else Color3.fromRGB(56, 66, 92), 1.5)
 
 			local nameLbl = Instance.new("TextLabel")
 			nameLbl.Size = UDim2.new(0.65, 0, 0, 26)
@@ -1331,45 +1515,13 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 			nameLbl.TextSize = 15
 			nameLbl.Parent = card
 
-			local specs = {}
-			if item.HP and item.HP > 0 then
-				table.insert(specs, "+" .. item.HP .. " HP")
-			end
-			if item.MaxPSI and item.MaxPSI > 0 then
-				table.insert(specs, item.MaxPSI .. " PSI")
-			end
-			if item.Grip and item.Grip > 0 then
-				table.insert(specs, string.format("+%.0f%% GRIP", item.Grip * 100))
-			end
-			if item.Redline and item.Redline > 0 then
-				table.insert(specs, "+" .. item.Redline .. " RPM")
-			end
-			if item.HasTwoStep then
-				table.insert(specs, "2-STEP")
-			end
-			if item.Weight and item.Weight ~= 0 then
-				table.insert(specs, string.format("%+d LBS", item.Weight))
-			end
-			if item.ShotHP and item.ShotHP > 0 then
-				table.insert(specs, "+" .. item.ShotHP .. " NOS HP")
-			end
-			if item.LaunchTransfer and item.LaunchTransfer > 0 then
-				table.insert(specs, string.format("+%.0f%% LAUNCH", item.LaunchTransfer * 100))
-			end
-			if item.FlameScale and item.FlameScale > 1.0 then
-				table.insert(specs, string.format("%.1fx FLAME", item.FlameScale))
-			end
-			if #specs == 0 then
-				table.insert(specs, "Factory Standard")
-			end
-
 			local specLbl = Instance.new("TextLabel")
 			specLbl.Size = UDim2.new(0.65, 0, 0, 24)
 			specLbl.Position = UDim2.new(0, 12, 0, 40)
 			specLbl.BackgroundTransparency = 1
 			specLbl.Font = Enum.Font.Code
 			specLbl.TextXAlignment = Enum.TextXAlignment.Left
-			specLbl.Text = table.concat(specs, "  |  ")
+			specLbl.Text = formatPartSpecs(item)
 			specLbl.TextColor3 = Color3.fromRGB(140, 205, 255)
 			specLbl.TextSize = 12
 			specLbl.Parent = card
@@ -1379,31 +1531,52 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 			actBtn.Size = UDim2.new(0.29, 0, 0, 42)
 			actBtn.Position = UDim2.new(1, -8, 0.5, 0)
 			actBtn.Font = Enum.Font.GothamBlack
-			actBtn.TextSize = 12
+			actBtn.TextSize = 11
 			actBtn.Parent = card
 			corner(actBtn, 8)
 
 			if equipped then
-				actBtn.BackgroundColor3 = Color3.fromRGB(45, 140, 85)
-				actBtn.Text = "EQUIPPED"
-				actBtn.TextColor3 = Color3.fromRGB(230, 255, 240)
+				actBtn.BackgroundColor3 = Color3.fromRGB(40, 118, 76)
+				actBtn.Text = "INSTALLED"
+				actBtn.TextColor3 = Color3.fromRGB(215, 250, 228)
 			elseif owned then
-				actBtn.BackgroundColor3 = Color3.fromRGB(65, 115, 215)
-				actBtn.Text = "EQUIP"
-				actBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+				actBtn.BackgroundColor3 = Color3.fromRGB(48, 76, 122)
+				actBtn.Text = "OWNED ✓\nIN GARAGE"
+				actBtn.TextColor3 = Color3.fromRGB(205, 228, 255)
 			else
 				local canAfford = (currentProfile.Cash or 0) >= item.Price
 				actBtn.BackgroundColor3 = if canAfford then Color3.fromRGB(235, 155, 35) else Color3.fromRGB(65, 68, 78)
-				actBtn.Text = formatMoney(item.Price)
+				actBtn.Text = "BUY\n" .. formatMoney(item.Price)
 				actBtn.TextColor3 = if canAfford then Color3.fromRGB(18, 20, 26) else Color3.fromRGB(165, 170, 180)
 			end
 
 			actBtn.Activated:Connect(function()
-				if not equipped then
-					callbacks.OnBuyOrEquipUpgrade(selectedPartCategory, item.Id)
+				if not owned then
+					if (currentProfile.Cash or 0) < item.Price and callbacks.OnShortOnCash then
+						callbacks.OnShortOnCash(item.Name, item.Price)
+					else
+						callbacks.OnBuyUpgrade(selectedPartCategory, item.Id, targetCar.Id)
+					end
+				elseif not equipped and callbacks.OnNavigateScene then
+					callbacks.OnNavigateScene("GARAGE", "INSTALL_PARTS")
 				end
 			end)
 		end
+
+		local garageLinkBtn = Instance.new("TextButton")
+		garageLinkBtn.Size = UDim2.new(1, -4, 0, 42)
+		garageLinkBtn.BackgroundColor3 = Color3.fromRGB(42, 116, 220)
+		garageLinkBtn.Font = Enum.Font.GothamBlack
+		garageLinkBtn.Text = "GO TO GARAGE TO INSTALL PARTS →"
+		garageLinkBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+		garageLinkBtn.TextSize = 13
+		garageLinkBtn.Parent = panelBody
+		stroke(garageLinkBtn, Color3.fromRGB(115, 185, 255), 1.5)
+		garageLinkBtn.Activated:Connect(function()
+			if callbacks.OnNavigateScene then
+				callbacks.OnNavigateScene("GARAGE", "INSTALL_PARTS")
+			end
+		end)
 	end
 
 	local function buildPaintPanel()
@@ -1492,8 +1665,9 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 		end
 
 		addSectionHeader("LIVERIES & RACING STRIPES")
+		local livRows = math.max(1, math.ceil(#GameConfig.LIVERIES / 2))
 		local livGrid = Instance.new("Frame")
-		livGrid.Size = UDim2.new(1, -4, 0, 122)
+		livGrid.Size = UDim2.new(1, -4, 0, livRows * 40 + 2)
 		livGrid.BackgroundTransparency = 1
 		livGrid.Parent = panelBody
 
@@ -1575,6 +1749,72 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 			end)
 		end
 
+		local ownsFlex = currentProfile.Monetization
+			and currentProfile.Monetization.OwnedPasses
+			and currentProfile.Monetization.OwnedPasses.CustomFlex == true
+
+		addSectionHeader(if ownsFlex then "FLEX TIRE SMOKE COLOR (UNLOCKED)" else "FLEX TIRE SMOKE COLOR (CUSTOM FLEX PASS)")
+		local smGrid = Instance.new("Frame")
+		smGrid.Size = UDim2.new(1, -4, 0, 40)
+		smGrid.BackgroundTransparency = 1
+		smGrid.Parent = panelBody
+		local smCount = math.max(1, #GameConfig.SMOKE_COLORS)
+		local smStep = 1 / smCount
+		for i, sc in ipairs(GameConfig.SMOKE_COLORS) do
+			local active = (slot.Cosmetics.SmokeColor or "default") == sc.Code
+			local locked = (sc.Code ~= "default") and not ownsFlex
+			local sw = Instance.new("TextButton")
+			sw.Size = UDim2.new(smStep - 0.018, 0, 0, 34)
+			sw.Position = UDim2.new((i - 1) * smStep, 0, 0, 0)
+			sw.BackgroundColor3 = Color3.fromRGB(sc.RGB[1], sc.RGB[2], sc.RGB[3])
+			sw.Font = Enum.Font.GothamBlack
+			sw.Text = if active then "✓" elseif locked then "🔒" else ""
+			sw.TextColor3 = Color3.fromRGB(16, 20, 28)
+			sw.TextSize = 14
+			sw.Parent = smGrid
+			stroke(sw, if active then Color3.fromRGB(255, 232, 82) else Color3.fromRGB(215, 224, 240), if active then 2.5 else 1.5)
+			sw.Activated:Connect(function()
+				if locked then
+					if callbacks.OnOpenLiveOps then
+						callbacks.OnOpenLiveOps("STORE", "PASSES")
+					end
+				else
+					callbacks.OnUpdateCosmetics({ SmokeColor = sc.Code })
+				end
+			end)
+		end
+
+		addSectionHeader(if ownsFlex then "FLEX EXHAUST FLAME COLOR (UNLOCKED)" else "FLEX EXHAUST FLAME COLOR (CUSTOM FLEX PASS)")
+		local flGrid = Instance.new("Frame")
+		flGrid.Size = UDim2.new(1, -4, 0, 40)
+		flGrid.BackgroundTransparency = 1
+		flGrid.Parent = panelBody
+		local flCount = math.max(1, #GameConfig.FLAME_COLORS)
+		local flStep = 1 / flCount
+		for i, fc in ipairs(GameConfig.FLAME_COLORS) do
+			local active = (slot.Cosmetics.FlameColor or "default") == fc.Code
+			local locked = (fc.Code ~= "default") and not ownsFlex
+			local sw = Instance.new("TextButton")
+			sw.Size = UDim2.new(flStep - 0.018, 0, 0, 34)
+			sw.Position = UDim2.new((i - 1) * flStep, 0, 0, 0)
+			sw.BackgroundColor3 = Color3.fromRGB(fc.Mid[1], fc.Mid[2], fc.Mid[3])
+			sw.Font = Enum.Font.GothamBlack
+			sw.Text = if active then "✓" elseif locked then "🔒" else ""
+			sw.TextColor3 = Color3.fromRGB(16, 20, 28)
+			sw.TextSize = 14
+			sw.Parent = flGrid
+			stroke(sw, if active then Color3.fromRGB(255, 232, 82) else Color3.fromRGB(215, 224, 240), if active then 2.5 else 1.5)
+			sw.Activated:Connect(function()
+				if locked then
+					if callbacks.OnOpenLiveOps then
+						callbacks.OnOpenLiveOps("STORE", "PASSES")
+					end
+				else
+					callbacks.OnUpdateCosmetics({ FlameColor = fc.Code })
+				end
+			end)
+		end
+
 		local carStats = CarPhysics.ComputeStats(currentProfile)
 		addSectionHeader(string.format("SUSPENSION STANCE (%.1f\" to %+.1f\")", carStats.StanceMin * 10, carStats.StanceMax * 10))
 		local stanceRow = Instance.new("Frame")
@@ -1640,8 +1880,9 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 		return val
 	end
 
-	local function buildCarsPanel()
-		panelTitle.Text = "GARAGE CAROUSEL & DEALERSHIP"
+	-- GARAGE: My Owned Cars Carousel (select / drive / sell)
+	local function buildMyCarsPanel()
+		panelTitle.Text = "MY OWNED CARS"
 
 		-- Collect owned cars in catalog order for the Garage Carousel
 		local ownedList = {}
@@ -1825,6 +2066,80 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 			end
 		end)
 
+		-- Quick owned cars list below the carousel for 1-tap switching!
+		for idx, car in ipairs(ownedList) do
+			local selected = (currentProfile.SelectedCar == car.Id)
+			local builtStats = CarPhysics.ComputeStats(currentProfile, car.Id)
+			local row = Instance.new("Frame")
+			row.Size = UDim2.new(1, -4, 0, 56)
+			row.BackgroundColor3 = if selected then Color3.fromRGB(26, 48, 42) else Color3.fromRGB(24, 29, 44)
+			row.Parent = panelBody
+			stroke(row, if selected then Color3.fromRGB(70, 225, 130) else Color3.fromRGB(56, 68, 96), 1.5)
+
+			local rName = Instance.new("TextLabel")
+			rName.Size = UDim2.new(0.68, 0, 0, 24)
+			rName.Position = UDim2.fromOffset(10, 6)
+			rName.BackgroundTransparency = 1
+			rName.Font = Enum.Font.GothamBlack
+			rName.TextXAlignment = Enum.TextXAlignment.Left
+			rName.Text = string.format("[%s] %s", builtStats.ClassLetter, car.Name)
+			rName.TextColor3 = Color3.fromRGB(244, 248, 255)
+			rName.TextSize = 13
+			rName.TextTruncate = Enum.TextTruncate.AtEnd
+			rName.Parent = row
+
+			local rSub = Instance.new("TextLabel")
+			rSub.Size = UDim2.new(0.68, 0, 0, 18)
+			rSub.Position = UDim2.fromOffset(10, 31)
+			rSub.BackgroundTransparency = 1
+			rSub.Font = Enum.Font.Code
+			rSub.TextXAlignment = Enum.TextXAlignment.Left
+			rSub.Text = string.format("%d HP | %d LBS | %s", builtStats.TotalHP, builtStats.Weight, builtStats.Drivetrain)
+			rSub.TextColor3 = Color3.fromRGB(150, 208, 255)
+			rSub.TextSize = 11
+			rSub.Parent = row
+
+			local pickBtn = Instance.new("TextButton")
+			pickBtn.AnchorPoint = Vector2.new(1, 0.5)
+			pickBtn.Size = UDim2.new(0.27, 0, 0, 34)
+			pickBtn.Position = UDim2.new(1, -8, 0.5, 0)
+			pickBtn.BackgroundColor3 = if selected then Color3.fromRGB(45, 145, 85) else Color3.fromRGB(58, 118, 220)
+			pickBtn.Font = Enum.Font.GothamBlack
+			pickBtn.Text = if selected then "DRIVING" else "DRIVE"
+			pickBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+			pickBtn.TextSize = 11
+			pickBtn.Parent = row
+			pickBtn.Activated:Connect(function()
+				carouselIndex = idx
+				confirmSellCarId = nil
+				if not selected then
+					callbacks.OnBuyOrSelectCar(car.Id)
+				else
+					renderActivePanel()
+				end
+			end)
+		end
+
+		local dealerLinkBtn = Instance.new("TextButton")
+		dealerLinkBtn.Size = UDim2.new(1, -4, 0, 42)
+		dealerLinkBtn.BackgroundColor3 = Color3.fromRGB(38, 152, 82)
+		dealerLinkBtn.Font = Enum.Font.GothamBlack
+		dealerLinkBtn.Text = "BUY NEW CARS AT CAR SHOP →"
+		dealerLinkBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+		dealerLinkBtn.TextSize = 13
+		dealerLinkBtn.Parent = panelBody
+		stroke(dealerLinkBtn, Color3.fromRGB(102, 232, 146), 1.5)
+		dealerLinkBtn.Activated:Connect(function()
+			if callbacks.OnNavigateScene then
+				callbacks.OnNavigateScene("SHOP", "DEALERSHIP")
+			end
+		end)
+	end
+
+	-- CAR SHOP: Dealership Catalog (class filter + buy / inspect cars)
+	local function buildDealershipPanel()
+		panelTitle.Text = "PIXEL MOTORS DEALERSHIP"
+
 		-- DEALERSHIP CLASS FILTER BAR (ALL, D, C, B, A, S, R1, R2, X)
 		local classes = { "ALL", "D", "C", "B", "A", "S", "R1", "R2", "X" }
 		local filterRow = Instance.new("Frame")
@@ -1912,12 +2227,13 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 			descLbl.TextSize = 11
 			descLbl.Parent = card
 
+			local isPreviewing = (previewedCarId == car.Id)
 			local btn = Instance.new("TextButton")
-			btn.AnchorPoint = Vector2.new(1, 0.5)
-			btn.Size = UDim2.new(0.29, 0, 0, 46)
-			btn.Position = UDim2.new(1, -8, 0.5, 0)
+			btn.AnchorPoint = Vector2.new(1, 0)
+			btn.Size = UDim2.new(0.29, 0, 0, 42)
+			btn.Position = UDim2.new(1, -8, 0, 12)
 			btn.Font = Enum.Font.GothamBlack
-			btn.TextSize = 12
+			btn.TextSize = 11
 			btn.Parent = card
 			corner(btn, 8)
 
@@ -1933,6 +2249,10 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 				btn.BackgroundColor3 = Color3.fromRGB(98, 48, 125)
 				btn.Text = "PINK-SLIP\nSTORY BOSS"
 				btn.TextColor3 = Color3.fromRGB(255, 225, 130)
+			elseif car.SpecialSource then
+				btn.BackgroundColor3 = Color3.fromRGB(118, 52, 168)
+				btn.Text = tostring(car.SpecialLabel or "SPECIAL")
+				btn.TextColor3 = Color3.fromRGB(255, 228, 112)
 			else
 				local canAfford = (currentProfile.Cash or 0) >= car.Price
 				btn.BackgroundColor3 = if canAfford then Color3.fromRGB(235, 155, 35) else Color3.fromRGB(65, 68, 78)
@@ -1941,11 +2261,81 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 			end
 
 			btn.Activated:Connect(function()
-				if not selected then
-					confirmSellCarId = nil
-					callbacks.OnBuyOrSelectCar(car.Id)
+				if selected then
+					return
 				end
+				if not owned and car.SpecialSource then
+					if callbacks.OnOpenLiveOps then
+						if car.SpecialSource == "STARTER_PACK" then
+							callbacks.OnOpenLiveOps("STORE", "FEATURED")
+						elseif car.SpecialSource == "SEASON_PASS" then
+							callbacks.OnOpenLiveOps("SEASON", nil)
+						else
+							callbacks.OnOpenLiveOps("STORE", "CRATES")
+						end
+					end
+					return
+				end
+				if not owned and not car.BossExclusive and (currentProfile.Cash or 0) < car.Price then
+					if callbacks.OnShortOnCash then
+						callbacks.OnShortOnCash(car.Name, car.Price)
+						return
+					end
+				end
+				confirmSellCarId = nil
+				previewedCarId = nil
+				callbacks.OnBuyOrSelectCar(car.Id)
 			end)
+
+			local tdUsed = currentProfile.Retention
+				and currentProfile.Retention.TestDrivesUsed
+				and currentProfile.Retention.TestDrivesUsed[car.Id] == true
+
+			local viewBtn = Instance.new("TextButton")
+			viewBtn.AnchorPoint = Vector2.new(1, 0)
+			viewBtn.Size = if owned then UDim2.new(0.29, 0, 0, 28) else UDim2.new(0.14, 0, 0, 28)
+			viewBtn.Position = if owned then UDim2.new(1, -8, 0, 62) else UDim2.new(0.85, -10, 0, 62)
+			viewBtn.BackgroundColor3 = if isPreviewing then Color3.fromRGB(42, 168, 225) else Color3.fromRGB(36, 46, 70)
+			viewBtn.Font = Enum.Font.GothamBlack
+			viewBtn.Text = if isPreviewing then "ON" elseif owned then "PREVIEW" else "VIEW"
+			viewBtn.TextColor3 = if isPreviewing then Color3.fromRGB(14, 20, 30) else Color3.fromRGB(175, 218, 255)
+			viewBtn.TextSize = 10
+			viewBtn.Parent = card
+			stroke(viewBtn, if isPreviewing then Color3.fromRGB(145, 232, 255) else Color3.fromRGB(72, 92, 132), 1.5)
+			viewBtn.Activated:Connect(function()
+				if previewedCarId == car.Id then
+					previewedCarId = nil
+					if callbacks.OnPreviewCar then
+						callbacks.OnPreviewCar(nil)
+					end
+				else
+					previewedCarId = car.Id
+					if callbacks.OnPreviewCar then
+						callbacks.OnPreviewCar(car.Id)
+					end
+				end
+				renderActivePanel()
+			end)
+
+			if not owned then
+				local tdBtn = Instance.new("TextButton")
+				tdBtn.AnchorPoint = Vector2.new(1, 0)
+				tdBtn.Size = UDim2.new(0.14, 0, 0, 28)
+				tdBtn.Position = UDim2.new(1, -8, 0, 62)
+				tdBtn.BackgroundColor3 = if tdUsed then Color3.fromRGB(44, 48, 60) else Color3.fromRGB(46, 178, 102)
+				tdBtn.Font = Enum.Font.GothamBlack
+				tdBtn.Text = if tdUsed then "USED" else "TEST"
+				tdBtn.TextColor3 = if tdUsed then Color3.fromRGB(135, 144, 165) else Color3.fromRGB(10, 24, 16)
+				tdBtn.TextSize = 10
+				tdBtn.Parent = card
+				stroke(tdBtn, if tdUsed then Color3.fromRGB(68, 74, 92) else Color3.fromRGB(122, 248, 168), 1.5)
+				tdBtn.Activated:Connect(function()
+					if not tdUsed and callbacks.OnTestDriveCar then
+						previewedCarId = nil
+						callbacks.OnTestDriveCar(car.Id)
+					end
+				end)
+			end
 		end
 	end
 
@@ -2157,9 +2547,38 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 		end)
 	end
 
+	type NavDef = { Id: string, Label: string, Color: Color3 }
+	local GARAGE_DOCK_DEFS: { NavDef } = {
+		{ Id = "MY_CARS", Label = "MY CARS", Color = Color3.fromRGB(50, 130, 230) },
+		{ Id = "INSTALL_PARTS", Label = "INSTALL", Color = Color3.fromRGB(235, 125, 35) },
+		{ Id = "PAINT", Label = "PAINT", Color = Color3.fromRGB(145, 80, 225) },
+		{ Id = "TUNING", Label = "TUNER", Color = Color3.fromRGB(68, 84, 115) },
+		{ Id = "DYNO", Label = "DYNO", Color = Color3.fromRGB(215, 60, 75) },
+		{ Id = "BACK_MENU", Label = "◀ MENU", Color = Color3.fromRGB(48, 56, 78) },
+	}
+	local SHOP_DOCK_DEFS: { NavDef } = {
+		{ Id = "DEALERSHIP", Label = "DEALERSHIP", Color = Color3.fromRGB(45, 178, 92) },
+		{ Id = "PARTS_STORE", Label = "PARTS STORE", Color = Color3.fromRGB(235, 135, 35) },
+		{ Id = "BACK_MENU", Label = "◀ MENU", Color = Color3.fromRGB(48, 56, 78) },
+	}
+
+	local SCENE_PANEL_TABS: { [PanelScene]: { string } } = {
+		GARAGE = { "MY_CARS", "INSTALL_PARTS", "PAINT", "TUNING" },
+		SHOP = { "DEALERSHIP", "PARTS_STORE" },
+		STORY = { "STORY" },
+		RACEHUB = { "RACE" },
+	}
+
 	local dockButtons: { [string]: TextButton } = {}
 	local dockStrokes: { [string]: UIStroke } = {}
-	local orderedPanelTabs = { "STORY", "RACE", "PARTS", "PAINT", "CARS", "TUNING" }
+	local navBtnList: { { Id: string, Btn: TextButton } } = {}
+
+	local function getDefaultDockButton(): TextButton?
+		if #navBtnList > 0 then
+			return navBtnList[1].Btn
+		end
+		return nil
+	end
 
 	local function focusFirstPanelButton()
 		if InputResponsive.GetState().InputMode ~= "Gamepad" then
@@ -2186,18 +2605,26 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 		end
 	end
 
+	local function isFullModalScene(sc: PanelScene): boolean
+		return sc == "STORY" or sc == "RACEHUB"
+	end
+
 	renderActivePanel = function()
 		clearBody()
 		if activeTab == "STORY" then
 			buildStoryPanel()
 		elseif activeTab == "RACE" then
 			buildRacePanel()
-		elseif activeTab == "PARTS" then
-			buildPartsPanel()
+		elseif activeTab == "INSTALL_PARTS" then
+			buildInstallPartsPanel()
+		elseif activeTab == "PARTS_STORE" then
+			buildPartsStorePanel()
 		elseif activeTab == "PAINT" then
 			buildPaintPanel()
-		elseif activeTab == "CARS" then
-			buildCarsPanel()
+		elseif activeTab == "MY_CARS" then
+			buildMyCarsPanel()
+		elseif activeTab == "DEALERSHIP" then
+			buildDealershipPanel()
 		elseif activeTab == "TUNING" then
 			buildTuningPanel()
 		end
@@ -2214,6 +2641,12 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 	end
 
 	closePanelBtn.Activated:Connect(function()
+		if isFullModalScene(currentScene) then
+			if callbacks.OnBackToMenu then
+				callbacks.OnBackToMenu()
+			end
+			return
+		end
 		local prevTab = activeTab
 		panel.Visible = false
 		activeTab = nil
@@ -2221,7 +2654,7 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 			updateDockHighlights()
 		end
 		if InputResponsive.GetState().InputMode == "Gamepad" then
-			GuiService.SelectedObject = (prevTab and dockButtons[prevTab]) or dockButtons["RACE"]
+			GuiService.SelectedObject = (prevTab and dockButtons[prevTab]) or getDefaultDockButton()
 		end
 	end)
 
@@ -2244,12 +2677,12 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 	corner(gamepadHint, 6)
 
 	-----------------------------------------------------------------
-	-- BOTTOM NAVIGATION DOCK (Responsive 1-Row / 2-Row for Phones!)
+	-- SCENE-AWARE BOTTOM NAVIGATION DOCK (Garage vs Car Shop; hidden on Story/RaceHub)
 	-----------------------------------------------------------------
 	local dock = Instance.new("Frame")
 	dock.Name = "BottomDock"
 	dock.AnchorPoint = Vector2.new(0.5, 1)
-	dock.Size = UDim2.new(0, 826, 0, 64)
+	dock.Size = UDim2.new(0, 740, 0, 64)
 	dock.Position = UDim2.new(0.5, 0, 1, 0)
 	dock.BackgroundColor3 = Color3.fromRGB(16, 19, 28)
 	dock.BackgroundTransparency = 0.08
@@ -2257,74 +2690,107 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 	corner(dock, 14)
 	stroke(dock, Color3.fromRGB(68, 82, 114), 2)
 
-	local navButtons = {
-		{ Id = "STORY", Label = "STORY", Color = Color3.fromRGB(210, 148, 30) },
-		{ Id = "RACE", Label = "RACE!", Color = Color3.fromRGB(45, 185, 95) },
-		{ Id = "PARTS", Label = "PARTS", Color = Color3.fromRGB(235, 125, 35) },
-		{ Id = "PAINT", Label = "PAINT", Color = Color3.fromRGB(145, 80, 225) },
-		{ Id = "CARS", Label = "GARAGE", Color = Color3.fromRGB(50, 130, 230) },
-		{ Id = "TUNING", Label = "TUNER", Color = Color3.fromRGB(68, 84, 115) },
-		{ Id = "DYNO", Label = "DYNO", Color = Color3.fromRGB(215, 60, 75) },
-	}
-
-	local navBtnList: { { Id: string, Btn: TextButton } } = {}
-	for _, nav in ipairs(navButtons) do
-		local b = Instance.new("TextButton")
-		b.Name = "Nav_" .. nav.Id
-		b.BackgroundColor3 = nav.Color
-		b.Font = Enum.Font.GothamBlack
-		b.Text = nav.Label
-		b.TextColor3 = Color3.fromRGB(255, 255, 255)
-		b.TextScaled = true
-		b.Selectable = true
-		b.Parent = dock
-		corner(b, 9)
-		local bPad = Instance.new("UIPadding")
-		bPad.PaddingLeft = UDim.new(0, 4)
-		bPad.PaddingRight = UDim.new(0, 4)
-		bPad.PaddingTop = UDim.new(0, 4)
-		bPad.PaddingBottom = UDim.new(0, 4)
-		bPad.Parent = b
-		local bTc = Instance.new("UITextSizeConstraint")
-		bTc.MinTextSize = 9
-		bTc.MaxTextSize = 14
-		bTc.Parent = b
-
-		local bStroke = Instance.new("UIStroke")
-		bStroke.Color = Color3.fromRGB(255, 255, 255)
-		bStroke.Transparency = 0.78
-		bStroke.Thickness = 1
-		bStroke.Parent = b
-
-		dockButtons[nav.Id] = b
-		dockStrokes[nav.Id] = bStroke
-		table.insert(navBtnList, { Id = nav.Id, Btn = b })
-
-		b.Activated:Connect(function()
-			if nav.Id == "DYNO" then
-				panel.Visible = false
-				activeTab = nil
-				if updateDockHighlights then
-					updateDockHighlights()
-				end
-				callbacks.OnStartDyno()
-				return
+	local function rebuildDockForScene(scene: PanelScene)
+		for _, child in ipairs(dock:GetChildren()) do
+			if child:IsA("GuiObject") then
+				child:Destroy()
 			end
-			if activeTab == nav.Id and panel.Visible then
-				panel.Visible = false
-				activeTab = nil
-				if updateDockHighlights then
-					updateDockHighlights()
+		end
+		table.clear(dockButtons)
+		table.clear(dockStrokes)
+		table.clear(navBtnList)
+
+		local defs: { NavDef }? = nil
+		if scene == "GARAGE" then
+			defs = GARAGE_DOCK_DEFS
+		elseif scene == "SHOP" then
+			defs = SHOP_DOCK_DEFS
+		end
+
+		if not defs then
+			dock.Visible = false
+			return
+		end
+		dock.Visible = true
+
+		for _, nav in ipairs(defs) do
+			local b = Instance.new("TextButton")
+			b.Name = "Nav_" .. nav.Id
+			b.BackgroundColor3 = nav.Color
+			b.Font = Enum.Font.GothamBlack
+			b.Text = nav.Label
+			b.TextColor3 = Color3.fromRGB(255, 255, 255)
+			b.TextScaled = true
+			b.Selectable = true
+			b.Parent = dock
+			corner(b, 9)
+			local bPad = Instance.new("UIPadding")
+			bPad.PaddingLeft = UDim.new(0, 4)
+			bPad.PaddingRight = UDim.new(0, 4)
+			bPad.PaddingTop = UDim.new(0, 4)
+			bPad.PaddingBottom = UDim.new(0, 4)
+			bPad.Parent = b
+			local bTc = Instance.new("UITextSizeConstraint")
+			bTc.MinTextSize = 9
+			bTc.MaxTextSize = 14
+			bTc.Parent = b
+
+			local bStroke = Instance.new("UIStroke")
+			bStroke.Color = Color3.fromRGB(255, 255, 255)
+			bStroke.Transparency = 0.78
+			bStroke.Thickness = 1
+			bStroke.Parent = b
+
+			dockButtons[nav.Id] = b
+			dockStrokes[nav.Id] = bStroke
+			table.insert(navBtnList, { Id = nav.Id, Btn = b })
+
+			b.Activated:Connect(function()
+				if nav.Id == "BACK_MENU" then
+					panel.Visible = false
+					activeTab = nil
+					if callbacks.OnBackToMenu then
+						callbacks.OnBackToMenu()
+					end
+					return
 				end
-			else
-				activeTab = nav.Id
-				panel.Visible = true
-				renderActivePanel()
-				if InputResponsive.GetState().InputMode == "Gamepad" then
-					task.defer(focusFirstPanelButton)
+				if nav.Id == "DYNO" then
+					panel.Visible = false
+					activeTab = nil
+					if updateDockHighlights then
+						updateDockHighlights()
+					end
+					callbacks.OnStartDyno()
+					return
 				end
-			end
-		end)
+				if activeTab == nav.Id and panel.Visible then
+					panel.Visible = false
+					activeTab = nil
+					if previewedCarId ~= nil then
+						previewedCarId = nil
+						if callbacks.OnPreviewCar then
+							callbacks.OnPreviewCar(nil)
+						end
+					end
+					if updateDockHighlights then
+						updateDockHighlights()
+					end
+				else
+					activeTab = nav.Id
+					if nav.Id ~= "DEALERSHIP" and previewedCarId ~= nil then
+						previewedCarId = nil
+						if callbacks.OnPreviewCar then
+							callbacks.OnPreviewCar(nil)
+						end
+					end
+					panel.Visible = true
+					renderActivePanel()
+					if InputResponsive.GetState().InputMode == "Gamepad" then
+						task.defer(focusFirstPanelButton)
+					end
+				end
+			end)
+		end
 	end
 
 	-----------------------------------------------------------------
@@ -2333,144 +2799,117 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 	local function applyLayout(st: InputResponsive.LayoutState)
 		local sw = st.SafeSize.X
 		local sh = st.SafeSize.Y
-		local topH = 62
-		local dockH = 64
+		local topH = 0 -- TopBarUI lives inside the Roblox topbar strip above safeRoot!
+		local modalMode = isFullModalScene(currentScene)
+		local dockH = 0
 
-		-- 1. TOP HEADER BAR
-		if st.IsPortrait or sw < 520 then
-			topH = 70
-			topBar.Size = UDim2.new(1, 0, 0, topH)
+		-- 1. SCENE-AWARE BOTTOM NAVIGATION DOCK
+		if not modalMode and #navBtnList > 0 then
+			local count = #navBtnList
+			if (st.IsPortrait or sw < 500) and count > 3 then
+				dockH = 86
+				dock.Size = UDim2.fromOffset(sw, dockH)
+				dock.Position = UDim2.new(0.5, 0, 1, 0)
 
-			titleLbl.Visible = true
-			titleLbl.Text = "PIXEL DRAG"
-			titleLbl.Size = UDim2.new(0.45, 0, 0, 26)
-			titleLbl.Position = UDim2.fromOffset(10, 4)
-			titleLbl.TextSize = 15
+				local padX = 6
+				local gapX = 5
+				local rowH = 35
+				local row1Count = math.ceil(count / 2)
+				local row2Count = count - row1Count
+				local w1 = math.floor((sw - padX * 2 - gapX * (row1Count - 1)) / row1Count)
+				for i = 1, row1Count do
+					local b = navBtnList[i].Btn
+					b.Size = UDim2.fromOffset(w1, rowH)
+					b.Position = UDim2.fromOffset(padX + (i - 1) * (w1 + gapX), 6)
+				end
+				if row2Count > 0 then
+					local w2 = math.floor((sw - padX * 2 - gapX * (row2Count - 1)) / row2Count)
+					for i = row1Count + 1, count do
+						local col = i - row1Count - 1
+						local b = navBtnList[i].Btn
+						b.Size = UDim2.fromOffset(w2, rowH)
+						b.Position = UDim2.fromOffset(padX + col * (w2 + gapX), 6 + rowH + 5)
+					end
+				end
+			else
+				dockH = if st.IsCompact then 46 else 60
+				local maxDockW = if count <= 3 then 480 else 740
+				local dockW = math.min(maxDockW, sw)
+				dock.Size = UDim2.fromOffset(dockW, dockH)
+				dock.Position = UDim2.new(0.5, 0, 1, 0)
 
-			subStatsLbl.Visible = false
-
-			muteBtn.AnchorPoint = Vector2.new(1, 0)
-			muteBtn.Size = UDim2.fromOffset(40, 26)
-			muteBtn.Position = UDim2.new(1, -6, 0, 4)
-			muteBtn.TextSize = 10
-
-			cashLbl.AnchorPoint = Vector2.new(1, 0)
-			cashLbl.Size = UDim2.fromOffset(math.clamp(math.floor(sw * 0.32), 96, 138), 26)
-			cashLbl.Position = UDim2.new(1, -52, 0, 4)
-
-			carBadge.Size = UDim2.new(1, -12, 0, 28)
-			carBadge.Position = UDim2.fromOffset(6, 36)
-			carBadge.TextSize = 11
-		elseif st.IsCompact then
-			topH = 44
-			topBar.Size = UDim2.new(1, 0, 0, topH)
-
-			titleLbl.Visible = false
-			subStatsLbl.Visible = false
-
-			muteBtn.AnchorPoint = Vector2.new(1, 0.5)
-			muteBtn.Size = UDim2.fromOffset(40, 32)
-			muteBtn.Position = UDim2.new(1, -6, 0.5, 0)
-			muteBtn.TextSize = 10
-
-			local cashW = math.clamp(math.floor(sw * 0.19), 108, 150)
-			cashLbl.AnchorPoint = Vector2.new(1, 0.5)
-			cashLbl.Size = UDim2.fromOffset(cashW, 32)
-			cashLbl.Position = UDim2.new(1, -52, 0.5, 0)
-
-			carBadge.Size = UDim2.new(1, -(cashW + 66), 0, 32)
-			carBadge.Position = UDim2.new(0, 8, 0.5, -16)
-			carBadge.TextSize = 12
-		else
-			topH = 62
-			topBar.Size = UDim2.new(1, 0, 0, topH)
-
-			titleLbl.Visible = true
-			titleLbl.Text = "PIXEL DRAG RACER"
-			titleLbl.Size = UDim2.new(0.32, -16, 0, 30)
-			titleLbl.Position = UDim2.fromOffset(14, 5)
-			titleLbl.TextSize = 20
-
-			subStatsLbl.Visible = true
-			subStatsLbl.Size = UDim2.new(0.34, -16, 0, 18)
-			subStatsLbl.Position = UDim2.fromOffset(14, 37)
-			subStatsLbl.TextSize = 12
-
-			muteBtn.AnchorPoint = Vector2.new(1, 0.5)
-			muteBtn.Size = UDim2.fromOffset(46, 40)
-			muteBtn.Position = UDim2.new(1, -10, 0.5, 0)
-			muteBtn.TextSize = 11
-
-			cashLbl.AnchorPoint = Vector2.new(1, 0.5)
-			cashLbl.Size = UDim2.fromOffset(164, 40)
-			cashLbl.Position = UDim2.new(1, -64, 0.5, 0)
-
-			carBadge.Size = UDim2.new(0.39, 0, 0, 40)
-			carBadge.Position = UDim2.new(0.35, 0, 0.5, -20)
-			carBadge.TextSize = 13
-		end
-
-		-- 2. BOTTOM NAVIGATION DOCK (2-Row Grid on Portrait, 1-Row Flex on Landscape/Desktop)
-		if st.IsPortrait or sw < 500 then
-			dockH = 86
-			dock.Size = UDim2.fromOffset(sw, dockH)
-			dock.Position = UDim2.new(0.5, 0, 1, 0)
-
-			local padX = 6
-			local gapX = 5
-			local rowH = 35
-			-- Row 1: 4 buttons (STORY, RACE, PARTS, PAINT)
-			local w1 = math.floor((sw - padX * 2 - gapX * 3) / 4)
-			for i = 1, 4 do
-				local b = navBtnList[i].Btn
-				b.Size = UDim2.fromOffset(w1, rowH)
-				b.Position = UDim2.fromOffset(padX + (i - 1) * (w1 + gapX), 6)
-			end
-			-- Row 2: 3 buttons (GARAGE, TUNER, DYNO)
-			local w2 = math.floor((sw - padX * 2 - gapX * 2) / 3)
-			for i = 5, 7 do
-				local col = i - 5
-				local b = navBtnList[i].Btn
-				b.Size = UDim2.fromOffset(w2, rowH)
-				b.Position = UDim2.fromOffset(padX + col * (w2 + gapX), 6 + rowH + 5)
-			end
-		else
-			dockH = if st.IsCompact then 46 else 64
-			local dockW = math.min(826, sw)
-			dock.Size = UDim2.fromOffset(dockW, dockH)
-			dock.Position = UDim2.new(0.5, 0, 1, 0)
-
-			local padX = if st.IsCompact then 6 else 12
-			local gapX = if st.IsCompact then 5 else 8
-			local btnH = dockH - (if st.IsCompact then 10 else 16)
-			local btnW = math.floor((dockW - padX * 2 - gapX * 6) / 7)
-			for i, entry in ipairs(navBtnList) do
-				entry.Btn.Size = UDim2.fromOffset(btnW, btnH)
-				entry.Btn.Position = UDim2.new(0, padX + (i - 1) * (btnW + gapX), 0.5, -math.floor(btnH / 2))
+				local padX = if st.IsCompact then 6 else 12
+				local gapX = if st.IsCompact then 5 else 8
+				local btnH = dockH - (if st.IsCompact then 10 else 14)
+				local btnW = math.floor((dockW - padX * 2 - gapX * (count - 1)) / count)
+				for i, entry in ipairs(navBtnList) do
+					entry.Btn.Size = UDim2.fromOffset(btnW, btnH)
+					entry.Btn.Position = UDim2.new(0, padX + (i - 1) * (btnW + gapX), 0.5, -math.floor(btnH / 2))
+				end
 			end
 		end
 
-		-- 3. GAMEPAD HINT BAR
+		-- 2. GAMEPAD HINT BAR
 		local showGamepadHint = (st.InputMode == "Gamepad")
 		gamepadHint.Visible = showGamepadHint
 		local hintExtraH = if showGamepadHint then 24 else 0
 		if showGamepadHint then
 			gamepadHint.Size = UDim2.fromOffset(math.min(580, sw), 20)
 			gamepadHint.Position = UDim2.new(0.5, 0, 1, -(dockH + 4))
-			gamepadHint.Text = string.format(
-				"[%s] TABS  •  [%s] SUB-TAB  •  [%s] SELECT  •  [%s] BACK  •  [%s] DYNO",
-				InputResponsive.GetGlyph("TABS", st),
-				InputResponsive.GetGlyph("SUBTABS", st),
-				InputResponsive.GetGlyph("CONFIRM", st),
-				InputResponsive.GetGlyph("BACK", st),
-				InputResponsive.GetGlyph("DYNO", st)
-			)
+			if currentScene == "GARAGE" then
+				gamepadHint.Text = string.format(
+					"[%s] TABS  •  [%s] SUB-TAB  •  [%s] SELECT  •  [%s] BACK  •  [%s] DYNO",
+					InputResponsive.GetGlyph("TABS", st),
+					InputResponsive.GetGlyph("SUBTABS", st),
+					InputResponsive.GetGlyph("CONFIRM", st),
+					InputResponsive.GetGlyph("BACK", st),
+					InputResponsive.GetGlyph("DYNO", st)
+				)
+			elseif currentScene == "SHOP" then
+				gamepadHint.Text = string.format(
+					"[%s] TABS  •  [%s] FILTER  •  [%s] BUY  •  [%s] BACK",
+					InputResponsive.GetGlyph("TABS", st),
+					InputResponsive.GetGlyph("SUBTABS", st),
+					InputResponsive.GetGlyph("CONFIRM", st),
+					InputResponsive.GetGlyph("BACK", st)
+				)
+			else
+				gamepadHint.Text = string.format(
+					"[%s] SUB-TAB  •  [%s] RACE  •  [%s] BACK TO PLAY MENU",
+					InputResponsive.GetGlyph("SUBTABS", st),
+					InputResponsive.GetGlyph("CONFIRM", st),
+					InputResponsive.GetGlyph("BACK", st)
+				)
+			end
 		end
 
-		-- 4. ADAPTIVE SIDE PANEL (Right slide-over on landscape/desktop, Bottom sheet on portrait!)
-		local availH = math.max(150, sh - topH - dockH - hintExtraH - 12)
-		if st.IsPortrait or sw < 520 then
-			local sheetH = math.clamp(math.floor(availH * 0.65), 220, availH)
+		-- 3. PANEL HEADER BUTTON (◀ BACK on Story/RaceHub vs X close on Garage/Shop)
+		if modalMode then
+			closePanelBtn.Size = UDim2.fromOffset(82, 34)
+			closePanelBtn.Position = UDim2.new(1, -90, 0, 7)
+			closePanelBtn.Text = "◀ BACK"
+			closePanelBtn.TextSize = 12
+			closePanelBtn.BackgroundColor3 = Color3.fromRGB(54, 66, 94)
+			panelTitle.Size = UDim2.new(1, -108, 0, 36)
+		else
+			closePanelBtn.Size = UDim2.fromOffset(36, 34)
+			closePanelBtn.Position = UDim2.new(1, -44, 0, 7)
+			closePanelBtn.Text = "X"
+			closePanelBtn.TextSize = 16
+			closePanelBtn.BackgroundColor3 = Color3.fromRGB(48, 54, 72)
+			panelTitle.Size = UDim2.new(1, -56, 0, 36)
+		end
+
+		-- 4. ADAPTIVE PANEL (Centered Full-Height Hub for Story/RaceHub; Side Slide-Over / Portrait Sheet for Garage/Shop)
+		local availH = math.max(180, sh - topH - dockH - hintExtraH - 10)
+		if modalMode then
+			local modalW = if st.IsPortrait then sw else math.clamp(math.floor(sw * 0.72), 460, 680)
+			panel.AnchorPoint = Vector2.new(0.5, 0)
+			panel.Size = UDim2.fromOffset(modalW, availH)
+			panel.Position = UDim2.new(0.5, 0, 0, topH + 4)
+			panelTitle.TextSize = if st.IsPortrait then 16 else 19
+		elseif st.IsPortrait or sw < 520 then
+			local sheetH = math.clamp(math.floor(availH * 0.64), 220, availH)
 			panel.AnchorPoint = Vector2.new(0.5, 1)
 			panel.Size = UDim2.fromOffset(sw, sheetH)
 			panel.Position = UDim2.new(0.5, 0, 1, -(dockH + hintExtraH + 6))
@@ -2479,18 +2918,18 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 			local pW = math.clamp(math.floor(sw * 0.56), 296, 420)
 			panel.AnchorPoint = Vector2.new(1, 0)
 			panel.Size = UDim2.fromOffset(pW, availH)
-			panel.Position = UDim2.new(1, 0, 0, topH + 6)
+			panel.Position = UDim2.new(1, 0, 0, topH + 4)
 			panelTitle.TextSize = 16
 		else
 			panel.AnchorPoint = Vector2.new(1, 0)
-			panel.Size = UDim2.fromOffset(420, availH)
-			panel.Position = UDim2.new(1, 0, 0, topH + 8)
+			panel.Size = UDim2.fromOffset(428, availH)
+			panel.Position = UDim2.new(1, 0, 0, topH + 6)
 			panelTitle.TextSize = 19
 		end
 		panelBody.ScrollBarThickness = if st.IsTouchDevice then 8 else 6
 
 		-- 5. TOAST & DYNO CARD
-		toastLbl.Size = UDim2.fromOffset(math.min(420, sw - 12), if st.IsCompact then 28 else 32)
+		toastLbl.Size = UDim2.fromOffset(math.min(440, sw - 12), if st.IsCompact then 28 else 32)
 		toastLbl.Position = UDim2.new(0.5, 0, 0, topH + 6)
 		toastLbl.TextSize = if st.IsCompact then 12 else 14
 
@@ -2518,6 +2957,7 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 		end
 	end
 
+	rebuildDockForScene(currentScene)
 	applyLayout(InputResponsive.GetState())
 	InputResponsive.OnChanged(applyLayout)
 
@@ -2525,6 +2965,46 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 	-- PUBLIC METHODS
 	-----------------------------------------------------------------
 	local api = {}
+
+	function api.GetScene(): PanelScene
+		return currentScene
+	end
+
+	function api.ShowScene(scene: PanelScene, initialTab: string?)
+		currentScene = scene
+		gui.Enabled = true
+		dynoCard.Visible = false
+		confirmSellCarId = nil
+		previewedCarId = nil
+		if scene == "SHOP" then
+			shopPartCarId = currentProfile.SelectedCar
+		end
+
+		rebuildDockForScene(scene)
+
+		if scene == "STORY" then
+			activeTab = "STORY"
+			panel.Visible = true
+		elseif scene == "RACEHUB" then
+			activeTab = "RACE"
+			panel.Visible = true
+		elseif scene == "SHOP" then
+			activeTab = initialTab or "DEALERSHIP"
+			panel.Visible = true
+		else
+			-- GARAGE: show the 2D Pixel Garage unobstructed unless an initialTab was requested
+			activeTab = initialTab
+			panel.Visible = (initialTab ~= nil)
+		end
+
+		applyLayout(InputResponsive.GetState())
+		if panel.Visible and activeTab then
+			renderActivePanel()
+		elseif updateDockHighlights then
+			updateDockHighlights()
+		end
+		task.defer(api.FocusDefault)
+	end
 
 	function api.SetVisible(visible: boolean)
 		gui.Enabled = visible
@@ -2539,9 +3019,8 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 		end
 	end
 
-	function api.SetMutedVisual(muted: boolean)
-		muteBtn.Text = if muted then "MUTE" else "SFX"
-		muteBtn.TextColor3 = if muted then Color3.fromRGB(255, 105, 115) else Color3.fromRGB(130, 240, 165)
+	function api.SetMutedVisual(_muted: boolean)
+		-- Mute button now lives in TopBarUI
 	end
 
 	function api.IsPanelOpen(): boolean
@@ -2561,7 +3040,7 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 		elseif panel.Visible then
 			focusFirstPanelButton()
 		else
-			GuiService.SelectedObject = dockButtons["RACE"]
+			GuiService.SelectedObject = getDefaultDockButton()
 		end
 	end
 
@@ -2569,16 +3048,20 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 		if not gui.Enabled or bracketBackdrop.Visible then
 			return
 		end
+		local tabs = SCENE_PANEL_TABS[currentScene]
+		if not tabs or #tabs <= 1 then
+			return
+		end
 		local idx = 1
 		if activeTab and panel.Visible then
-			local found = table.find(orderedPanelTabs, activeTab)
+			local found = table.find(tabs, activeTab)
 			if found then
-				idx = ((found - 1 + delta) % #orderedPanelTabs) + 1
+				idx = ((found - 1 + delta) % #tabs) + 1
 			end
 		elseif delta < 0 then
-			idx = #orderedPanelTabs
+			idx = #tabs
 		end
-		activeTab = orderedPanelTabs[idx]
+		activeTab = tabs[idx]
 		panel.Visible = true
 		renderActivePanel()
 		task.defer(focusFirstPanelButton)
@@ -2597,12 +3080,12 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 			local curIdx = table.find(subs, selectedRaceSubTab) or 1
 			selectedRaceSubTab = subs[((curIdx - 1 + delta) % #subs) + 1]
 			renderActivePanel()
-		elseif activeTab == "PARTS" then
+		elseif activeTab == "INSTALL_PARTS" or activeTab == "PARTS_STORE" then
 			local cats = GameConfig.UPGRADE_CATEGORIES
 			local curIdx = table.find(cats, selectedPartCategory) or 1
 			selectedPartCategory = cats[((curIdx - 1 + delta) % #cats) + 1]
 			renderActivePanel()
-		elseif activeTab == "CARS" then
+		elseif activeTab == "MY_CARS" then
 			local ownedCount = 0
 			for _, car in ipairs(GameConfig.CARS) do
 				local isOwned = (currentProfile.GarageSlots and currentProfile.GarageSlots[car.Id] ~= nil)
@@ -2615,6 +3098,11 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 			confirmSellCarId = nil
 			carouselIndex = ((carouselIndex - 1 + delta) % ownedCount) + 1
 			renderActivePanel()
+		elseif activeTab == "DEALERSHIP" then
+			local classes = { "ALL", "D", "C", "B", "A", "S", "R1", "R2", "X" }
+			local curIdx = table.find(classes, selectedClassFilter) or 1
+			selectedClassFilter = classes[((curIdx - 1 + delta) % #classes) + 1]
+			renderActivePanel()
 		elseif activeTab == "PAINT" then
 			local slot = GameConfig.GetCarSlot(currentProfile)
 			local carStats = CarPhysics.ComputeStats(currentProfile)
@@ -2624,6 +3112,8 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 		task.defer(focusFirstPanelButton)
 	end
 
+	-- Returns true if handled locally (closed bracket or closed side panel);
+	-- returns false when at top level of the scene (caller should navigate back to Main/Play Menu).
 	function api.HandleBack(): boolean
 		if not gui.Enabled then
 			return false
@@ -2635,6 +3125,9 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 			end
 			return true
 		end
+		if isFullModalScene(currentScene) then
+			return false
+		end
 		if panel.Visible then
 			local prevTab = activeTab
 			panel.Visible = false
@@ -2643,7 +3136,7 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 				updateDockHighlights()
 			end
 			if InputResponsive.GetState().InputMode == "Gamepad" then
-				GuiService.SelectedObject = (prevTab and dockButtons[prevTab]) or dockButtons["RACE"]
+				GuiService.SelectedObject = (prevTab and dockButtons[prevTab]) or getDefaultDockButton()
 			end
 			return true
 		end
@@ -2695,31 +3188,6 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 
 	function api.UpdateProfile(profile: any)
 		currentProfile = profile
-		local car = GameConfig.GetCarById(profile.SelectedCar)
-		local stats = CarPhysics.ComputeStats(profile)
-
-		cashLbl.Text = formatMoney(profile.Cash or 0)
-		carBadge.Text = string.format(
-			"[%s] %s (%s) | %d HP | %d LBS",
-			stats.ClassLetter,
-			string.upper(car.Name),
-			stats.Drivetrain,
-			stats.TotalHP,
-			stats.Weight
-		)
-
-		local best14 = if (profile.Stats.BestQuarterET or 99) < 90
-			then string.format("%.3fs", profile.Stats.BestQuarterET)
-			else "--"
-		local cups = profile.Stats.TournamentsWon or 0
-		subStatsLbl.Text = string.format(
-			"WINS: %d  |  CUPS: %d  |  BEST 1/4: %s  |  TOP: %.0f MPH",
-			profile.Stats.Wins or 0,
-			cups,
-			best14,
-			profile.Stats.BestTrapMPH or 0
-		)
-
 		if panel.Visible and activeTab then
 			renderActivePanel()
 		end

@@ -99,6 +99,12 @@ local function reconcileCarSlot(carId: string, rawSlot: any): any
 	if type(slot.Cosmetics.TireLettering) ~= "string" or not GameConfig.FindTireLetteringByCode(slot.Cosmetics.TireLettering) then
 		slot.Cosmetics.TireLettering = "none"
 	end
+	if type(slot.Cosmetics.SmokeColor) ~= "string" or not GameConfig.FindSmokeColorByCode(slot.Cosmetics.SmokeColor) then
+		slot.Cosmetics.SmokeColor = "default"
+	end
+	if type(slot.Cosmetics.FlameColor) ~= "string" or not GameConfig.FindFlameColorByCode(slot.Cosmetics.FlameColor) then
+		slot.Cosmetics.FlameColor = "default"
+	end
 	local susPart = GameConfig.GetUpgrade("Suspension", slot.Equipped.Suspension or "sus_0")
 	local minRH = if susPart and susPart.StanceMin then susPart.StanceMin else -0.45
 	local maxRH = if susPart and susPart.StanceMax then susPart.StanceMax else 0.35
@@ -252,6 +258,21 @@ function ProfileService.MigrateAndReconcile(saved: any): any
 	-- Always keep starter track unlocked
 	data.Story.UnlockedTracks.alpine_highway = true
 
+	-- Ensure Schema v3 Retention / Monetization / Season invariants
+	if (tonumber(data.Retention.FirstJoinUnix) or 0) <= 0 then
+		data.Retention.FirstJoinUnix = os.time()
+	end
+	data.Monetization.CrateKeys = math.max(0, math.floor(tonumber(data.Monetization.CrateKeys) or 0))
+	data.Monetization.CratesOpened = math.max(0, math.floor(tonumber(data.Monetization.CratesOpened) or 0))
+	data.Season.XP = math.max(0, math.floor(tonumber(data.Season.XP) or 0))
+	if data.Season.SeasonId ~= GameConfig.RETENTION.SEASON.Id then
+		data.Season.SeasonId = GameConfig.RETENTION.SEASON.Id
+		data.Season.XP = 0
+		data.Season.PremiumUnlocked = false
+		data.Season.ClaimedFree = {}
+		data.Season.ClaimedPremium = {}
+	end
+
 	return data
 end
 
@@ -309,10 +330,44 @@ function ProfileService.LoadProfile(player: Player): any
 		end
 	end
 
+	if (tonumber(profile.Retention.FirstJoinUnix) or 0) <= 0 then
+		profile.Retention.FirstJoinUnix = os.time()
+	end
+
 	playerProfiles[player.UserId] = profile
 	dirtyProfiles[player.UserId] = false
 	ProfileService.UpdateLeaderstats(player, profile)
 	return profile
+end
+
+function ProfileService.HasDataStore(): boolean
+	return profileStore ~= nil
+end
+
+-- Grants a car with its factory DefaultCosmetics / BossCosmetics if not already owned.
+-- Returns true if newly granted, false if already owned.
+function ProfileService.GrantCar(player: Player, carId: string, autoSelect: boolean?): boolean
+	local car = GameConfig.FindCarById(carId)
+	if not car then
+		return false
+	end
+	local profile = ProfileService.GetProfile(player)
+	if profile.GarageSlots[carId] then
+		return false
+	end
+	local newSlot = GameConfig.CreateDefaultCarSlot(carId)
+	if type(car.BossCosmetics) == "table" then
+		for ck, cv in pairs(car.BossCosmetics) do
+			newSlot.Cosmetics[ck] = deepCopy(cv)
+		end
+	end
+	profile.GarageSlots[carId] = newSlot
+	profile.OwnedCars[carId] = true
+	if autoSelect then
+		profile.SelectedCar = carId
+	end
+	ProfileService.MarkDirty(player)
+	return true
 end
 
 function ProfileService.GetProfile(player: Player): any

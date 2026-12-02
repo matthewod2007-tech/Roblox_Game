@@ -10,7 +10,27 @@ local ProfileService = require(script.Parent:WaitForChild("ProfileService"))
 
 local ShopService = {}
 
-function ShopService.BuyUpgrade(player: Player, category: any, upgradeId: any)
+-- Resolves the GarageSlot for an explicit owned carId (Car Shop "◀ CAR ▶" switcher),
+-- falling back to the player's active car when carId is nil.
+local function resolveSlot(player: Player, carId: any): (any, any?, string?)
+	if carId == nil then
+		local profile, slot, activeId = ProfileService.GetActiveSlot(player)
+		return profile, slot, activeId
+	end
+	local profile = ProfileService.GetProfile(player)
+	if type(carId) ~= "string" then
+		return profile, nil, nil
+	end
+	local slot = profile.GarageSlots and profile.GarageSlots[carId]
+	if type(slot) ~= "table" then
+		return profile, nil, nil
+	end
+	return profile, slot, carId
+end
+
+-- CAR SHOP: buying a part only adds it to that car's parts inventory.
+-- Installing happens later in the Garage via EquipUpgrade.
+function ShopService.BuyUpgrade(player: Player, category: any, upgradeId: any, carId: any)
 	if type(category) ~= "string" or type(upgradeId) ~= "string" then
 		return { Success = false, Message = "Invalid part request." }
 	end
@@ -20,17 +40,16 @@ function ShopService.BuyUpgrade(player: Player, category: any, upgradeId: any)
 		return { Success = false, Message = "Invalid part." }
 	end
 
-	local profile, slot, carId = ProfileService.GetActiveSlot(player)
-	local carDef = GameConfig.GetCarById(carId)
+	local profile, slot, resolvedId = resolveSlot(player, carId)
+	if not slot or not resolvedId then
+		return { Success = false, Message = "Car not owned." }
+	end
+	local carDef = GameConfig.GetCarById(resolvedId)
 
 	if slot.OwnedUpgrades[upgradeId] then
-		slot.Equipped[category] = upgradeId
-		ProfileService.MarkDirty(player)
-		ProfileService.UpdateLeaderstats(player, profile)
 		return {
-			Success = true,
-			Message = string.format("Equipped %s on %s", item.Name, carDef.Name),
-			Profile = ProfileService.DeepCopy(profile),
+			Success = false,
+			Message = string.format("Already owned for %s — install it in the Garage!", carDef.Name),
 		}
 	end
 
@@ -40,7 +59,7 @@ function ShopService.BuyUpgrade(player: Player, category: any, upgradeId: any)
 
 	profile.Cash -= item.Price
 	slot.OwnedUpgrades[upgradeId] = true
-	slot.Equipped[category] = upgradeId
+	-- Not equipped here: installed later from the Garage (EquipUpgrade).
 
 	ProfileService.MarkDirty(player)
 	ProfileService.UpdateLeaderstats(player, profile)
@@ -48,12 +67,13 @@ function ShopService.BuyUpgrade(player: Player, category: any, upgradeId: any)
 
 	return {
 		Success = true,
-		Message = string.format("Installed %s on %s!", item.Name, carDef.Name),
+		Message = string.format("Bought %s for %s — install it in the Garage!", item.Name, carDef.Name),
 		Profile = ProfileService.DeepCopy(profile),
 	}
 end
 
-function ShopService.EquipUpgrade(player: Player, category: any, upgradeId: any)
+-- GARAGE: install / equip an owned part.
+function ShopService.EquipUpgrade(player: Player, category: any, upgradeId: any, carId: any)
 	if type(category) ~= "string" or type(upgradeId) ~= "string" then
 		return { Success = false, Message = "Invalid part request." }
 	end
@@ -63,17 +83,21 @@ function ShopService.EquipUpgrade(player: Player, category: any, upgradeId: any)
 		return { Success = false, Message = "Invalid part." }
 	end
 
-	local profile, slot = ProfileService.GetActiveSlot(player)
+	local profile, slot = resolveSlot(player, carId)
+	if not slot then
+		return { Success = false, Message = "Car not owned." }
+	end
 	if not slot.OwnedUpgrades[upgradeId] then
-		return { Success = false, Message = "Part not owned for this car." }
+		return { Success = false, Message = "Part not owned — buy it at the Car Shop." }
 	end
 
 	slot.Equipped[category] = upgradeId
 	ProfileService.MarkDirty(player)
+	ProfileService.UpdateLeaderstats(player, profile)
 
 	return {
 		Success = true,
-		Message = "Equipped " .. item.Name,
+		Message = "Installed " .. item.Name .. "!",
 		Profile = ProfileService.DeepCopy(profile),
 	}
 end
@@ -102,6 +126,9 @@ function ShopService.BuyCar(player: Player, carId: any)
 	if car.BossExclusive then
 		return { Success = false, Message = "Win this car in Story Mode Pink-Slip!" }
 	end
+	if car.SpecialSource then
+		return { Success = false, Message = "Unlock via " .. tostring(car.SpecialLabel or car.SpecialSource) .. "!" }
+	end
 
 	if profile.Cash < car.Price then
 		return { Success = false, Message = "Not enough cash!" }
@@ -109,7 +136,7 @@ function ShopService.BuyCar(player: Player, carId: any)
 
 	profile.Cash -= car.Price
 	profile.OwnedCars[carId] = true
-	profile.GarageSlots[carId] = GameConfig.CreateDefaultCarSlot(carId, "none")
+	profile.GarageSlots[carId] = GameConfig.CreateDefaultCarSlot(carId)
 	profile.SelectedCar = carId
 
 	ProfileService.MarkDirty(player)
@@ -183,8 +210,8 @@ function ShopService.SellCar(player: Player, carId: any)
 	end
 
 	local car = GameConfig.GetCarById(carId)
-	if car.BossExclusive then
-		return { Success = false, Message = "Cannot sell one-of-one Boss Trophy car!" }
+	if car.BossExclusive or car.SpecialSource then
+		return { Success = false, Message = "Cannot sell exclusive Trophy / Special car!" }
 	end
 	local refund = ShopService.EstimateCarSellValue(profile, carId)
 
@@ -269,6 +296,22 @@ function ShopService.UpdateCosmetics(player: Player, cosmetics: any)
 
 	if type(cosmetics.TireLettering) == "string" and GameConfig.FindTireLetteringByCode(cosmetics.TireLettering) then
 		slot.Cosmetics.TireLettering = cosmetics.TireLettering
+	end
+
+	local ownsFlex = profile.Monetization
+		and profile.Monetization.OwnedPasses
+		and profile.Monetization.OwnedPasses.CustomFlex == true
+
+	if type(cosmetics.SmokeColor) == "string" and GameConfig.FindSmokeColorByCode(cosmetics.SmokeColor) then
+		if cosmetics.SmokeColor == "default" or ownsFlex then
+			slot.Cosmetics.SmokeColor = cosmetics.SmokeColor
+		end
+	end
+
+	if type(cosmetics.FlameColor) == "string" and GameConfig.FindFlameColorByCode(cosmetics.FlameColor) then
+		if cosmetics.FlameColor == "default" or ownsFlex then
+			slot.Cosmetics.FlameColor = cosmetics.FlameColor
+		end
 	end
 
 	if type(cosmetics.RideHeight) == "number" then

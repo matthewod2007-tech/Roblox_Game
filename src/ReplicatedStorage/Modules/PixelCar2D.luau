@@ -1,9 +1,9 @@
 --!strict
 -- PixelCar2D.luau
--- Pure 2D pixel-art side-profile car renderer (Pixel Car Racer style) supporting all 9 body styles
--- (Hatch, Coupe, Muscle, Supercar, Wagon, Truck, Roadster, JDM_Widebody, ProMod),
+-- Pure 2D pixel-art side-profile car renderer (Pixel Car Racer style) supporting all 10 body styles
+-- (Hatch, Coupe, Muscle, Supercar, Wagon, Truck, Roadster, JDM_Widebody, ProMod, Euro_GT),
 -- 3-tone cel shading + 1px pixel outlines, liveries, spoilers, intercoolers/blowers,
--- neon underglow, ride-height stance, rotating spoked pixel wheels with tire lettering & drag slicks,
+-- neon underglow, ride-height stance, rotating spoked pixel wheels with tire lettering, calipers & drag slicks,
 -- launch squat/wheelie rotation, brake/headlight glow, and scaled exhaust/NOS pixel flames.
 
 local GameConfig = require(script.Parent:WaitForChild("GameConfig"))
@@ -19,10 +19,11 @@ export type CarVisualConfig = {
 	TurboVisual: string?, -- "None" | "Intercooler" | "Blower"
 	TireVisual: string?, -- "Street" | "Sport" | "Slick" | "ProSlick"
 	ExhaustFlameScale: number?, -- 1.0 .. 1.9
-	Livery: string?, -- "none" | "racing_stripes" | "side_bolt" | "two_tone" | "carbon_hood" | "apex_checker"
+	Livery: string?, -- "none" | "racing_stripes" | "side_bolt" | "two_tone" | "carbon_hood" | "apex_checker" | "most_wanted" | "furious_tribal" | "bayside_stripes" | "tokyo_drift" | "hyper_tangerine"
 	UnderglowEnabled: boolean?,
 	UnderglowColor: { number }?,
 	TireLettering: string?, -- "none" | "white" | "yellow" | "red"
+	FlameColor: string?, -- Custom Flex Pass: "default" | "plasma" | "emerald" | "crimson" | "gold"
 	NightMode: boolean?,
 }
 
@@ -187,10 +188,17 @@ local STYLE_SPECS: { [string]: StyleSpec } = {
 		HoodSlantX = 62, SpoilerX = 16, SpoilerY = 19, BlowerX = 49,
 		PhysicsWheelRadius = 1.45,
 	},
+	Euro_GT = {
+		LeftX = 16, RightX = 64, DeckY = 18, BottomY = 26,
+		RearAxleX = 25.5, FrontAxleX = 54.5, WheelR = 5.2,
+		CabLeftX = 24, CabRightX = 48, RoofY = 11.5,
+		HoodSlantX = 59, SpoilerX = 18.2, SpoilerY = 18, BlowerX = 53,
+		PhysicsWheelRadius = 1.52,
+	},
 }
 
 ---------------------------------------------------------------------
--- PIXEL WHEEL BUILDER (Crisp Octagon Rubber + Rim + Spokes + Lettering)
+-- PIXEL WHEEL BUILDER (Crisp Octagon Rubber + Rim + Caliper + Spokes + Lettering)
 ---------------------------------------------------------------------
 local function buildPixelWheel(
 	parent: Instance,
@@ -199,8 +207,9 @@ local function buildPixelWheel(
 	rimColor: Color3,
 	letterColor: Color3?,
 	isThickSlick: boolean,
-	name: string
-): Frame
+	name: string,
+	caliperSide: number? -- -1 (rear-facing caliper on front wheel) | +1 (front-facing caliper on rear wheel) | nil
+): { Frame }
 	local diam = radiusPx * 2
 	local wheelContainer = Instance.new("Frame")
 	wheelContainer.Name = name
@@ -225,7 +234,7 @@ local function buildPixelWheel(
 		return f
 	end
 
-	-- Spinning tire & rim group
+	-- Spinning tire & rim outer barrel group
 	local spinner = Instance.new("Frame")
 	spinner.Name = "Spin"
 	spinner.BackgroundTransparency = 1
@@ -262,7 +271,7 @@ local function buildPixelWheel(
 	end
 
 	-- Rim diameter is smaller relative to sidewall on tall drag slicks (authentic meaty slick look!)
-	local rimScale = if isThickSlick then 0.52 else 0.64
+	local rimScale = if isThickSlick then 0.52 else (if caliperSide ~= nil then 0.68 else 0.64)
 	local rimHi = shade(rimColor, 42)
 	local rimLo = shade(rimColor, -45)
 
@@ -271,23 +280,60 @@ local function buildPixelWheel(
 	wRect(spinner, rimScale, 1.0, 0.60, rimLo, 18)
 	wRect(spinner, rimScale, 0.86, 0.86, rimColor, 19)
 
-	-- Dark inner drum / brake backing
-	wRect(spinner, rimScale * 0.76, 0.78, 0.78, Color3.fromRGB(22, 25, 32), 20)
+	-- Dark inner drum / vented brake rotor backing
+	wRect(spinner, rimScale * (if caliperSide ~= nil then 0.84 else 0.78), 0.82, 0.82, Color3.fromRGB(20, 23, 30), 20)
 
-	-- Rotating high-contrast cross spokes
-	wRect(spinner, rimScale * 0.84, 0.92, 0.18, rimHi, 21)
-	wRect(spinner, rimScale * 0.84, 0.18, 0.92, rimHi, 21)
-	-- Secondary diagonal pixel accents
-	wRect(spinner, rimScale * 0.56, 0.22, 0.22, rimColor, 21, 0.14, 0.14)
-	wRect(spinner, rimScale * 0.56, 0.22, 0.22, rimColor, 21, -0.14, -0.14)
-	wRect(spinner, rimScale * 0.56, 0.22, 0.22, rimColor, 21, 0.14, -0.14)
-	wRect(spinner, rimScale * 0.56, 0.22, 0.22, rimColor, 21, -0.14, 0.14)
+	-- Optional non-rotating Performance Red Brake Caliper behind the spinning spokes!
+	if caliperSide ~= nil then
+		local caliperLayer = Instance.new("Frame")
+		caliperLayer.Name = "BrakeCaliper"
+		caliperLayer.BackgroundTransparency = 1
+		caliperLayer.BorderSizePixel = 0
+		caliperLayer.AnchorPoint = Vector2.new(0.5, 0.5)
+		caliperLayer.Position = UDim2.fromScale(0.5, 0.5)
+		caliperLayer.Size = UDim2.fromScale(1, 1)
+		caliperLayer.ZIndex = 14
+		caliperLayer.Parent = wheelContainer
+		-- Steel rotor disc sheen + vivid red performance brake caliper
+		wRect(caliperLayer, rimScale * 0.70, 0.74, 0.74, Color3.fromRGB(54, 60, 72), 1)
+		wRect(caliperLayer, rimScale * 0.48, 0.34, 0.76, Color3.fromRGB(224, 28, 36), 2, caliperSide * 0.17, -0.02)
+		wRect(caliperLayer, rimScale * 0.34, 0.18, 0.46, Color3.fromRGB(255, 86, 86), 3, caliperSide * 0.18, -0.04)
+	end
 
-	-- Center lug hub cap
-	wRect(spinner, rimScale * 0.34, 1.0, 1.0, OUTLINE_COL, 22)
-	wRect(spinner, rimScale * 0.20, 1.0, 1.0, CHROME_HI, 23)
+	-- Rotating spokes & center lug hub (in front of brake caliper!)
+	local spokeSpinner = Instance.new("Frame")
+	spokeSpinner.Name = "SpokeSpin"
+	spokeSpinner.BackgroundTransparency = 1
+	spokeSpinner.BorderSizePixel = 0
+	spokeSpinner.AnchorPoint = Vector2.new(0.5, 0.5)
+	spokeSpinner.Position = UDim2.fromScale(0.5, 0.5)
+	spokeSpinner.Size = UDim2.fromScale(1, 1)
+	spokeSpinner.ZIndex = 15
+	spokeSpinner.Parent = wheelContainer
 
-	return spinner
+	-- Rotating high-contrast multi-spoke alloy pattern
+	local spokeThick = if caliperSide ~= nil then 0.13 else 0.16
+	wRect(spokeSpinner, rimScale * 0.86, 0.94, spokeThick, rimHi, 21)
+	wRect(spokeSpinner, rimScale * 0.86, spokeThick, 0.94, rimHi, 21)
+	if caliperSide ~= nil then
+		-- Crisp motorsport multi-spoke tips leaving rotor & red caliper clearly visible
+		wRect(spokeSpinner, rimScale * 0.62, 0.18, 0.18, rimColor, 21, 0.18, 0.18)
+		wRect(spokeSpinner, rimScale * 0.62, 0.18, 0.18, rimColor, 21, -0.18, -0.18)
+		wRect(spokeSpinner, rimScale * 0.62, 0.18, 0.18, rimColor, 21, 0.18, -0.18)
+		wRect(spokeSpinner, rimScale * 0.62, 0.18, 0.18, rimColor, 21, -0.18, 0.18)
+	else
+		-- Secondary diagonal pixel accents
+		wRect(spokeSpinner, rimScale * 0.56, 0.22, 0.22, rimColor, 21, 0.14, 0.14)
+		wRect(spokeSpinner, rimScale * 0.56, 0.22, 0.22, rimColor, 21, -0.14, -0.14)
+		wRect(spokeSpinner, rimScale * 0.56, 0.22, 0.22, rimColor, 21, 0.14, -0.14)
+		wRect(spokeSpinner, rimScale * 0.56, 0.22, 0.22, rimColor, 21, -0.14, 0.14)
+	end
+
+	-- Center lug hub cap (with motorsport blue-white roundel accent on Euro_GT!)
+	wRect(spokeSpinner, rimScale * 0.34, 1.0, 1.0, OUTLINE_COL, 22)
+	wRect(spokeSpinner, rimScale * 0.20, 1.0, 1.0, if caliperSide ~= nil then Color3.fromRGB(48, 132, 232) else CHROME_HI, 23)
+
+	return { spinner, spokeSpinner }
 end
 
 ---------------------------------------------------------------------
@@ -392,8 +438,8 @@ function PixelCar2D.Build(config: CarVisualConfig, parent: Instance): CarSprite2
 	local cabR = spec.CabRightX
 	local roofY = spec.RoofY
 	local cabH = deckY - roofY
-	local roofCol = if livery == "two_tone" then DARK_TRIM else paintMid
-	local roofHi = if livery == "two_tone" then Color3.fromRGB(58, 64, 78) else paintHi
+	local roofCol = if (livery == "two_tone" or livery == "tokyo_drift") then DARK_TRIM else paintMid
+	local roofHi = if (livery == "two_tone" or livery == "tokyo_drift") then Color3.fromRGB(58, 64, 78) else paintHi
 
 	if style == "Roadster" then
 		-- Open-top convertible cockpit: angled pixel windshield, red bucket seat, chrome roll hoops!
@@ -487,6 +533,29 @@ function PixelCar2D.Build(config: CarVisualConfig, parent: Instance): CarSprite2
 		addBodyBlock(bodyPivot, L - 11, botY - 1.5, 10, 0.9, CHROME_MID, 6)
 		addBodyBlock(bodyPivot, L - 10, botY - 3.5, 9, 0.8, CHROME_LO, 6)
 		addBodyBlock(bodyPivot, L - 12.2, botY - 2.2, 2.0, 2.0, DARK_TRIM, 7)
+	elseif style == "Euro_GT" then
+		-- E46 M3 GTR widebody touring-car silhouette: sleek sloped pillars, smooth flared arches,
+		-- M3 side fender gill, painted front air dam + dark cooling duct, race side skirts, and amber corner!
+		addBodyBlock(bodyPivot, cabL - 2.0, deckY - 1.8, 3.0, 2.0, roofCol, 4) -- Sloped C-pillar fastback base
+		addBodyBlock(bodyPivot, cabR - 1.0, deckY - 1.6, 2.6, 1.8, roofCol, 4) -- Raked A-pillar base
+		for _, fx in ipairs({ spec.RearAxleX, spec.FrontAxleX }) do
+			pxFrame(bodyPivot, fx - 6.2, deckY + 1.4, 12.4, 1.0, paintHi, 6)
+		end
+		-- Signature E46 M3 side fender gill / vent behind front wheel
+		pxFrame(bodyPivot, spec.FrontAxleX - 8.4, deckY + 2.0, 3.0, 1.3, OUTLINE_COL, 8, 0, "FenderVent")
+		pxFrame(bodyPivot, spec.FrontAxleX - 7.9, deckY + 2.4, 2.0, 0.5, CHROME_MID, 9)
+		-- Sculpted painted motorsport front bumper air dam & recessed cooling duct + thin carbon splitter
+		addBodyBlock(bodyPivot, R - 1.2, deckY + 3.6, 2.6, lowerH - 3.6, paintLo, 6)
+		pxFrame(bodyPivot, R - 0.5, deckY + 4.4, 1.6, 1.8, OUTLINE_COL, 7)
+		addBodyBlock(bodyPivot, R - 0.4, botY - 0.9, 3.0, 1.0, CARBON_DARK, 7)
+		-- Sleek lower dark rocker side skirt + subtle side-exit exhaust port ahead of rear wheel
+		pxFrame(bodyPivot, spec.RearAxleX + 5.6, botY - 1.4, (spec.FrontAxleX - spec.RearAxleX) - 11.2, 1.4, CARBON_DARK, 7)
+		pxFrame(bodyPivot, spec.RearAxleX + 6.4, botY - 1.1, 2.2, 0.8, CHROME_LO, 8)
+		pxFrame(bodyPivot, spec.RearAxleX + 6.7, botY - 1.0, 1.6, 0.45, CHROME_HI, 9)
+		-- Rear GTR lower valance
+		addBodyBlock(bodyPivot, L - 1.2, botY - 1.8, 2.0, 1.8, CARBON_DARK, 6)
+		-- Subtle amber corner indicator beside front headlight
+		pxFrame(bodyPivot, R - 3.0, deckY + 1.7, 1.0, 1.4, Color3.fromRGB(235, 148, 36), 8)
 	end
 
 	-----------------------------------------------------------------
@@ -526,6 +595,117 @@ function PixelCar2D.Build(config: CarVisualConfig, parent: Instance): CarSprite2
 			local rowY2 = deckY + (if (ci % 2 == 0) then 3.3 else 1.5)
 			pxFrame(bodyPivot, cx, rowY2, 2.0, 1.7, OUTLINE_COL, 7)
 		end
+	elseif livery == "most_wanted" then
+		-- Iconic Most Wanted Cobalt Blue sweeping diagonal flanks + blue front fender/rear quarter wrap
+		-- (Silver roof, C-pillar, and razor diagonal silver side slashes remain crisp from the base paint!)
+		local mwBlueMid = Color3.fromRGB(16, 74, 156)
+		local mwBlueHi = Color3.fromRGB(38, 120, 216)
+		local mwBlueLo = Color3.fromRGB(10, 44, 102)
+
+		-- 1) Rear quarter & rear bumper solid cobalt blue wrap (behind rear wheel up to taillight)
+		pxFrame(bodyPivot, L, deckY + 2.0, (spec.RearAxleX - L) - 1.0, lowerH - 3.0, mwBlueMid, 6)
+		pxFrame(bodyPivot, L, deckY + 1.2, (spec.RearAxleX - L) - 2.0, 1.0, mwBlueHi, 6)
+		pxFrame(bodyPivot, L, botY - 2.2, (spec.RearAxleX - L) + 0.5, 1.3, mwBlueLo, 6)
+
+		-- 2) Front hood shoulder & front fender wrap (sweeping back over front wheel into upper door)
+		local frontStart = spec.FrontAxleX - 7.5
+		pxFrame(bodyPivot, frontStart, deckY + 0.8, (R - frontStart) - 0.5, 3.0, mwBlueMid, 6)
+		pxFrame(bodyPivot, cabR + 1.5, deckY, (spec.HoodSlantX - cabR) - 1.5, 1.1, mwBlueHi, 6)
+		pxFrame(bodyPivot, spec.FrontAxleX - 6.0, deckY + 3.4, 10.5, 2.2, mwBlueLo, 6)
+		-- Upper tapered blue wedge reaching back along the beltline toward the rear quarter
+		pxFrame(bodyPivot, spec.RearAxleX + 11.0, deckY + 1.0, (frontStart - (spec.RearAxleX + 11.0)) + 1.0, 2.0, mwBlueMid, 6)
+		pxFrame(bodyPivot, spec.RearAxleX + 14.0, deckY + 1.0, (frontStart - (spec.RearAxleX + 14.0)) + 1.0, 0.8, mwBlueHi, 6)
+		pxFrame(bodyPivot, spec.RearAxleX + 15.0, deckY + 2.8, (frontStart - (spec.RearAxleX + 15.0)) + 1.0, 1.2, mwBlueMid, 6)
+
+		-- 3) Iconic sweeping diagonal blue flank blade #1 (high-rear quarter down to mid-lower door!)
+		local midSpan = (spec.FrontAxleX - spec.RearAxleX)
+		for step = 0, 5 do
+			local frac = step / 5
+			local sx = (spec.RearAxleX - 3.5) + frac * (midSpan * 0.52)
+			local sy = (deckY + 0.9) + frac * 4.2
+			local sw = 4.6 - frac * 0.4
+			pxFrame(bodyPivot, sx, sy, sw, 1.5, if step <= 1 then mwBlueHi else mwBlueMid, 6)
+		end
+
+		-- 4) Parallel lower diagonal blue blade #2 (separated by a crisp silver slash!)
+		for step = 0, 5 do
+			local frac = step / 5
+			local sx = (spec.RearAxleX + 3.0) + frac * (midSpan * 0.44)
+			local sy = (deckY + 2.5) + frac * 4.0
+			local sw = 4.4
+			pxFrame(bodyPivot, sx, sy, sw, 1.6, if step >= 4 then mwBlueLo else mwBlueMid, 6)
+		end
+
+		-- 5) Bold cobalt blue lower rocker cutout mid-door (signature Most Wanted sill accent)
+		pxFrame(bodyPivot, spec.RearAxleX + midSpan * 0.44, botY - 2.0, 3.8, 1.3, mwBlueMid, 7)
+		pxFrame(bodyPivot, spec.RearAxleX + midSpan * 0.52, botY - 2.2, 4.4, 1.5, mwBlueLo, 6)
+	elseif livery == "furious_tribal" then
+		-- Fast & Furious Brian's Eclipse GSX '95: electric teal/cobalt tribal graphic + dark roof scoop & hood vent!
+		local tealHi = Color3.fromRGB(48, 222, 232)
+		local tealMid = Color3.fromRGB(22, 146, 206)
+		local tealLo = Color3.fromRGB(16, 62, 138)
+		local midSpan = (spec.FrontAxleX - spec.RearAxleX)
+		-- Carbon roof scoop & hood cutout
+		addBodyBlock(bodyPivot, cabL + 9.0, roofY - 1.3, 4.2, 1.4, DARK_TRIM, 7)
+		pxFrame(bodyPivot, cabR + 2.5, deckY + 0.2, 5.5, 1.2, CARBON_DARK, 7)
+		-- Sweeping electric-blue/teal tribal lightning bolt along the flank
+		pxFrame(bodyPivot, spec.RearAxleX - 5.0, deckY + 2.2, 7.5, 1.6, tealLo, 6)
+		pxFrame(bodyPivot, spec.RearAxleX + 0.5, deckY + 3.2, midSpan * 0.42, 1.8, tealMid, 6)
+		pxFrame(bodyPivot, spec.RearAxleX + 4.5, deckY + 1.8, midSpan * 0.48, 1.4, tealHi, 7)
+		pxFrame(bodyPivot, spec.RearAxleX + 10.0, deckY + 3.8, midSpan * 0.44, 1.5, tealLo, 6)
+		pxFrame(bodyPivot, spec.FrontAxleX - 7.5, deckY + 2.4, 9.0, 1.3, tealMid, 7)
+		pxFrame(bodyPivot, spec.FrontAxleX - 3.0, deckY + 1.6, 7.5, 1.0, tealHi, 7)
+		-- Lower silver rocker graphic accent
+		pxFrame(bodyPivot, spec.RearAxleX + 7.0, botY - 2.0, midSpan * 0.56, 1.0, Color3.fromRGB(228, 234, 242), 7)
+	elseif livery == "bayside_stripes" then
+		-- 2 Fast 2 Furious R34 GT-R: iconic Bayside Blue hood/roof stripes + triple parallel side speed bars!
+		local bayHi = Color3.fromRGB(42, 146, 255)
+		local bayMid = Color3.fromRGB(18, 92, 224)
+		local bayLo = Color3.fromRGB(10, 56, 165)
+		-- Hood & roof blue twin-stripe top edge
+		pxFrame(bodyPivot, cabL + 5.0, roofY, (cabR - cabL) - 10.0, 1.0, bayHi, 6)
+		pxFrame(bodyPivot, cabR + 1.0, deckY, (spec.HoodSlantX - cabR) - 1.0, 1.2, bayHi, 6)
+		-- Triple parallel blue side speed bars across lower flank with staggered front geometric ticks!
+		local barStart = L + 1.5
+		local barLen = (spec.FrontAxleX - barStart) - 4.5
+		pxFrame(bodyPivot, barStart, deckY + 3.6, barLen + 3.0, 1.1, bayHi, 6)
+		pxFrame(bodyPivot, barStart + 2.0, deckY + 5.0, barLen, 1.0, bayMid, 6)
+		pxFrame(bodyPivot, barStart + 4.0, deckY + 6.3, barLen - 2.5, 0.9, bayLo, 6)
+		-- Iconic stepped blue blocks behind front wheel & on rear quarter
+		pxFrame(bodyPivot, spec.FrontAxleX - 7.2, deckY + 2.2, 4.2, 1.2, bayHi, 7)
+		pxFrame(bodyPivot, spec.FrontAxleX - 4.8, deckY + 3.6, 5.2, 1.1, bayMid, 7)
+		pxFrame(bodyPivot, L + 1.0, deckY + 2.4, 5.0, 1.2, bayMid, 7)
+	elseif livery == "tokyo_drift" then
+		-- Tokyo Drift Han's Fortune RX-7: sleek jet-black upper swoop carving an unmistakable orange & black flank!
+		local jetDark = Color3.fromRGB(22, 24, 30)
+		local jetHi = Color3.fromRGB(48, 52, 64)
+		local midSpan = (spec.FrontAxleX - spec.RearAxleX)
+		-- Black hood & upper front shoulder
+		pxFrame(bodyPivot, cabR - 0.5, deckY, (R - cabR) - 1.0, 2.2, jetDark, 6)
+		pxFrame(bodyPivot, cabR + 1.0, deckY, (spec.HoodSlantX - cabR) - 2.0, 0.8, jetHi, 7)
+		-- Signature black swooping curve down across the rear quarter & upper door!
+		pxFrame(bodyPivot, L, deckY, (spec.RearAxleX - L) + 5.0, 2.4, jetDark, 6)
+		pxFrame(bodyPivot, spec.RearAxleX + 2.0, deckY + 0.8, midSpan * 0.55, 2.5, jetDark, 6)
+		pxFrame(bodyPivot, spec.RearAxleX + 6.5, deckY + 2.6, midSpan * 0.36, 2.0, jetDark, 6)
+		pxFrame(bodyPivot, spec.RearAxleX + 10.5, deckY + 4.2, midSpan * 0.24, 1.6, jetDark, 6)
+		-- Gloss lower black side skirt blade
+		pxFrame(bodyPivot, spec.RearAxleX + 5.0, botY - 1.5, midSpan - 10.0, 1.4, jetDark, 7)
+	elseif livery == "hyper_tangerine" then
+		-- Koenigsegg Jesko Absolut Carbon & Tangerine: exposed carbon weave + razor-thin bright tangerine aero stripes!
+		local tangHi = Color3.fromRGB(255, 148, 42)
+		local tangMid = Color3.fromRGB(242, 92, 22)
+		-- Subtle carbon weave sheen across upper body
+		for ci = 0, 12 do
+			pxFrame(bodyPivot, L + 3 + ci * 3.2, deckY + 0.5, 1.4, 1.0, CARBON_LIGHT, 6)
+		end
+		-- Razor-thin tangerine aero stripe along roofline, side blade, splitter & lower rocker!
+		pxFrame(bodyPivot, cabL + 5.0, roofY, (cabR - cabL) - 10.0, 0.9, tangHi, 7)
+		pxFrame(bodyPivot, L + 1.0, botY - 1.1, R - L - 1.0, 0.9, tangMid, 7)
+		pxFrame(bodyPivot, R - 1.0, botY - 1.1, 3.2, 0.9, tangHi, 8)
+		pxFrame(bodyPivot, cabL + 0.5, deckY + 1.4, 6.2, 0.9, tangHi, 8) -- Side intake tangerine blade
+		-- Iconic Jesko Absolut twin rear vertical aero stabilizer fin!
+		addBodyBlock(bodyPivot, L + 1.0, deckY - 3.4, 4.8, 3.4, CARBON_DARK, 7)
+		pxFrame(bodyPivot, L + 1.2, deckY - 3.2, 4.2, 0.8, tangHi, 8)
 	end
 
 	-----------------------------------------------------------------
@@ -588,10 +768,18 @@ function PixelCar2D.Build(config: CarVisualConfig, parent: Instance): CarSprite2
 	elseif spoiler == "gt_wing" then
 		local sx = spec.SpoilerX
 		local sy = spec.SpoilerY
-		addBodyBlock(bodyPivot, sx, sy - 4.4, 1.2, 4.4, DARK_TRIM, 7) -- Strut
-		addBodyBlock(bodyPivot, sx - 4.2, sy - 5.6, 7.2, 1.5, DARK_TRIM, 8) -- Carbon wing blade
-		addBodyBlock(bodyPivot, sx - 4.6, sy - 6.6, 2.4, 3.2, paintMid, 9) -- Painted endplate
-		pxFrame(bodyPivot, sx - 4.4, sy - 6.4, 2.0, 0.8, paintHi, 10)
+		if style == "Euro_GT" then
+			-- Sleek dark motorsport carbon GT wing (raked rear strut + angled dark charcoal endplates)
+			addBodyBlock(bodyPivot, sx + 0.4, sy - 3.8, 1.1, 3.8, DARK_TRIM, 7)
+			addBodyBlock(bodyPivot, sx - 3.6, sy - 4.8, 6.4, 1.4, CARBON_DARK, 8)
+			addBodyBlock(bodyPivot, sx - 4.2, sy - 5.6, 2.4, 2.8, DARK_TRIM, 9)
+			pxFrame(bodyPivot, sx - 4.0, sy - 5.4, 2.0, 0.7, CARBON_LIGHT, 10)
+		else
+			addBodyBlock(bodyPivot, sx, sy - 4.4, 1.2, 4.4, DARK_TRIM, 7) -- Strut
+			addBodyBlock(bodyPivot, sx - 4.2, sy - 5.6, 7.2, 1.5, DARK_TRIM, 8) -- Carbon wing blade
+			addBodyBlock(bodyPivot, sx - 4.6, sy - 6.6, 2.4, 3.2, paintMid, 9) -- Painted endplate
+			pxFrame(bodyPivot, sx - 4.4, sy - 6.4, 2.0, 0.8, paintHi, 10)
+		end
 	elseif spoiler == "drag_chute" then
 		local sx = spec.SpoilerX
 		local sy = spec.SpoilerY
@@ -619,8 +807,27 @@ function PixelCar2D.Build(config: CarVisualConfig, parent: Instance): CarSprite2
 	pxFrame(bodyPivot, spec.RearAxleX - rearR - 1.0, botY - rearR * 0.95, rearR * 2 + 2.0, rearR * 1.15, OUTLINE_COL, 10, 0, "RearArch")
 	pxFrame(bodyPivot, spec.FrontAxleX - frontR - 0.9, botY - frontR * 0.95, frontR * 2 + 1.8, frontR * 1.15, OUTLINE_COL, 10, 0, "FrontArch")
 
-	local rearSpin = buildPixelWheel(root, spec.RearAxleX, rearR, rimColor, letterCol, (tireVisual == "Slick" or tireVisual == "ProSlick" or style == "ProMod"), "WheelRear")
-	local frontSpin = buildPixelWheel(root, spec.FrontAxleX, frontR, rimColor, letterCol, false, "WheelFront")
+	local hasCalipers = (style == "Euro_GT")
+	local rearSpinners = buildPixelWheel(
+		root,
+		spec.RearAxleX,
+		rearR,
+		rimColor,
+		letterCol,
+		(tireVisual == "Slick" or tireVisual == "ProSlick" or style == "ProMod"),
+		"WheelRear",
+		if hasCalipers then 1 else nil
+	)
+	local frontSpinners = buildPixelWheel(
+		root,
+		spec.FrontAxleX,
+		frontR,
+		rimColor,
+		letterCol,
+		false,
+		"WheelFront",
+		if hasCalipers then -1 else nil
+	)
 
 	-----------------------------------------------------------------
 	-- 7. PIXEL EXHAUST BACKFIRE & NOS FLAME SPRITES (ON BODYPIVOT)
@@ -648,10 +855,14 @@ function PixelCar2D.Build(config: CarVisualConfig, parent: Instance): CarSprite2
 		return f
 	end
 
-	-- Flickering 3-tier pixel backfire flame
-	makeFlameLayer(exFlameRoot, 1.0, 0.5, 0.98, 0.45, Color3.fromRGB(220, 42, 18), 11)
-	makeFlameLayer(exFlameRoot, 1.0, 0.5, 0.72, 0.85, Color3.fromRGB(255, 128, 22), 12)
-	makeFlameLayer(exFlameRoot, 1.0, 0.5, 0.40, 0.62, Color3.fromRGB(255, 244, 155), 13)
+	-- Flickering 3-tier pixel backfire flame (supports Custom Flex Pass FlameColor!)
+	local flamePreset = GameConfig.FindFlameColorByCode(config.FlameColor or "default")
+	local fOuter = if flamePreset and flamePreset.Outer then rgb(flamePreset.Outer, Color3.fromRGB(220, 42, 18)) else Color3.fromRGB(220, 42, 18)
+	local fMid = if flamePreset and flamePreset.Mid then rgb(flamePreset.Mid, Color3.fromRGB(255, 128, 22)) else Color3.fromRGB(255, 128, 22)
+	local fCore = if flamePreset and flamePreset.Core then rgb(flamePreset.Core, Color3.fromRGB(255, 244, 155)) else Color3.fromRGB(255, 244, 155)
+	makeFlameLayer(exFlameRoot, 1.0, 0.5, 0.98, 0.45, fOuter, 11)
+	makeFlameLayer(exFlameRoot, 1.0, 0.5, 0.72, 0.85, fMid, 12)
+	makeFlameLayer(exFlameRoot, 1.0, 0.5, 0.40, 0.62, fCore, 13)
 
 	-- Intense electric-cyan/blue pixel NOS jet!
 	local nosFlameRoot = Instance.new("Frame")
@@ -695,8 +906,12 @@ function PixelCar2D.Build(config: CarVisualConfig, parent: Instance): CarSprite2
 			self.BodyPivot.Position = UDim2.fromScale(pivotAnchorX, pivotAnchorY + (stanceOffsetPx / GRID_H) + extraY)
 
 			local deg = math.deg(wheelSpinRad) % 360
-			rearSpin.Rotation = deg
-			frontSpin.Rotation = deg
+			for _, sp in ipairs(rearSpinners) do
+				sp.Rotation = deg
+			end
+			for _, sp in ipairs(frontSpinners) do
+				sp.Rotation = deg
+			end
 		end,
 
 		SetEffects = function(_self: CarSprite2D, _wheelspin: number, backfire: boolean, nosActive: boolean, braking: boolean, nightMode: boolean?)

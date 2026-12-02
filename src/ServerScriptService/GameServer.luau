@@ -15,6 +15,9 @@ local ProfileService = require(script.Parent:WaitForChild("ProfileService"))
 local ShopService = require(script.Parent:WaitForChild("ShopService"))
 local TournamentService = require(script.Parent:WaitForChild("TournamentService"))
 local StoryService = require(script.Parent:WaitForChild("StoryService"))
+local RetentionService = require(script.Parent:WaitForChild("RetentionService"))
+local MonetizationService = require(script.Parent:WaitForChild("MonetizationService"))
+local LeaderboardService = require(script.Parent:WaitForChild("LeaderboardService"))
 
 local lastRaceTime: { [number]: number } = {}
 
@@ -43,6 +46,8 @@ ensureHoldingPad()
 ---------------------------------------------------------------------
 Players.PlayerAdded:Connect(function(player)
 	ProfileService.LoadProfile(player)
+	RetentionService.OnPlayerAdded(player)
+	MonetizationService.OnPlayerAdded(player)
 
 	player.CharacterAdded:Connect(function(char)
 		task.defer(function()
@@ -58,6 +63,8 @@ end)
 Players.PlayerRemoving:Connect(function(player)
 	TournamentService.ClearPlayer(player)
 	StoryService.ClearPlayer(player)
+	RetentionService.OnPlayerRemoving(player)
+	MonetizationService.OnPlayerRemoving(player)
 	ProfileService.ReleaseProfile(player)
 	lastRaceTime[player.UserId] = nil
 end)
@@ -72,6 +79,8 @@ end)
 -- Handle players who joined before script connected
 for _, player in ipairs(Players:GetPlayers()) do
 	ProfileService.GetProfile(player)
+	RetentionService.OnPlayerAdded(player)
+	MonetizationService.OnPlayerAdded(player)
 end
 
 ---------------------------------------------------------------------
@@ -83,13 +92,13 @@ GetPlayerData.OnServerInvoke = function(player)
 end
 
 local BuyUpgrade = Remotes:WaitForChild("BuyUpgrade") :: RemoteFunction
-BuyUpgrade.OnServerInvoke = function(player, category, upgradeId)
-	return ShopService.BuyUpgrade(player, category, upgradeId)
+BuyUpgrade.OnServerInvoke = function(player, category, upgradeId, carId)
+	return ShopService.BuyUpgrade(player, category, upgradeId, carId)
 end
 
 local EquipUpgrade = Remotes:WaitForChild("EquipUpgrade") :: RemoteFunction
-EquipUpgrade.OnServerInvoke = function(player, category, upgradeId)
-	return ShopService.EquipUpgrade(player, category, upgradeId)
+EquipUpgrade.OnServerInvoke = function(player, category, upgradeId, carId)
+	return ShopService.EquipUpgrade(player, category, upgradeId, carId)
 end
 
 local BuyCar = Remotes:WaitForChild("BuyCar") :: RemoteFunction
@@ -142,6 +151,71 @@ GetStorySeriesState.OnServerInvoke = function(player)
 	return StoryService.GetSeriesState(player)
 end
 
+-- LiveOps, Retention, Monetization & Leaderboard Remotes
+local GetLiveOpsState = Remotes:WaitForChild("GetLiveOpsState") :: RemoteFunction
+GetLiveOpsState.OnServerInvoke = function(player)
+	return {
+		Success = true,
+		Retention = RetentionService.GetState(player),
+		Monetization = MonetizationService.GetState(player),
+	}
+end
+
+local ClaimOnboarding = Remotes:WaitForChild("ClaimOnboarding") :: RemoteFunction
+ClaimOnboarding.OnServerInvoke = function(player)
+	return RetentionService.ClaimOnboarding(player)
+end
+
+local ClaimDailyStreak = Remotes:WaitForChild("ClaimDailyStreak") :: RemoteFunction
+ClaimDailyStreak.OnServerInvoke = function(player)
+	return RetentionService.ClaimDailyStreak(player)
+end
+
+local ClaimPlaytimeGift = Remotes:WaitForChild("ClaimPlaytimeGift") :: RemoteFunction
+ClaimPlaytimeGift.OnServerInvoke = function(player, giftId)
+	return RetentionService.ClaimPlaytimeGift(player, giftId)
+end
+
+local ClaimContract = Remotes:WaitForChild("ClaimContract") :: RemoteFunction
+ClaimContract.OnServerInvoke = function(player, contractId)
+	return RetentionService.ClaimContract(player, contractId)
+end
+
+local RedeemCode = Remotes:WaitForChild("RedeemCode") :: RemoteFunction
+RedeemCode.OnServerInvoke = function(player, rawCode)
+	return RetentionService.RedeemCode(player, rawCode)
+end
+
+local ClaimGroupReward = Remotes:WaitForChild("ClaimGroupReward") :: RemoteFunction
+ClaimGroupReward.OnServerInvoke = function(player)
+	return RetentionService.ClaimGroupReward(player)
+end
+
+local ClaimSeasonTier = Remotes:WaitForChild("ClaimSeasonTier") :: RemoteFunction
+ClaimSeasonTier.OnServerInvoke = function(player, tierNum, track)
+	return RetentionService.ClaimSeasonTier(player, tierNum, track)
+end
+
+local OpenCrate = Remotes:WaitForChild("OpenCrate") :: RemoteFunction
+OpenCrate.OnServerInvoke = function(player)
+	return MonetizationService.OpenCrate(player)
+end
+
+local RequestStudioTestPurchase = Remotes:WaitForChild("RequestStudioTestPurchase") :: RemoteFunction
+RequestStudioTestPurchase.OnServerInvoke = function(player, kind, key)
+	return MonetizationService.ProcessStudioTestPurchase(player, kind, key)
+end
+
+local GetLeaderboards = Remotes:WaitForChild("GetLeaderboards") :: RemoteFunction
+GetLeaderboards.OnServerInvoke = function(player)
+	return LeaderboardService.GetBoards(player)
+end
+
+local StartTestDrive = Remotes:WaitForChild("StartTestDrive") :: RemoteFunction
+StartTestDrive.OnServerInvoke = function(player, carId)
+	return RetentionService.StartTestDrive(player, carId)
+end
+
 local SubmitRaceResult = Remotes:WaitForChild("SubmitRaceResult") :: RemoteFunction
 SubmitRaceResult.OnServerInvoke = function(player, payload: any)
 	local now = os.clock()
@@ -156,9 +230,31 @@ SubmitRaceResult.OnServerInvoke = function(player, payload: any)
 
 	local profile, slot = ProfileService.GetActiveSlot(player)
 	local raceMode = tostring(payload.RaceMode or "STANDARD")
+	local isTestDrive = (raceMode == "TEST_DRIVE")
 	local isTournament = (raceMode == "TOURNAMENT")
 	local isQuickRace = (raceMode == "QUICK_RACE")
 	local isStory = (raceMode == "STORY")
+
+	-- Free 1-Run Dealership Test Drive: clean run with no career record pollution!
+	if isTestDrive then
+		local tdCarId = RetentionService.ConsumeActiveTestDrive(player) or tostring(payload.TestDriveCarId or "")
+		local tipCash = 350
+		profile.Cash += tipCash
+		ProfileService.MarkDirty(player)
+		ProfileService.UpdateLeaderstats(player, profile)
+		return {
+			Success = true,
+			Won = true,
+			Reward = tipCash,
+			ShiftBonus = 0,
+			NewRecord = false,
+			IsTestDrive = true,
+			TestDriveCarId = tdCarId,
+			Profile = ProfileService.DeepCopy(profile),
+			RetentionState = RetentionService.GetState(player),
+			MonetizationState = MonetizationService.GetState(player),
+		}
+	end
 
 	local opp = GameConfig.GetOpponentById(tostring(payload.OpponentId or "rookie"))
 	local track = GameConfig.GetTrackById(tostring(payload.TrackId or "alpine_highway"))
@@ -237,7 +333,37 @@ SubmitRaceResult.OnServerInvoke = function(player, payload: any)
 		profile.Stats.Losses = (profile.Stats.Losses or 0) + 1
 	end
 
-	profile.Cash += totalReward
+	-- Advance Win Streak, Daily Contracts, Season Pass XP & First-Race Onboarding Bonus!
+	local retProg = RetentionService.RecordRaceProgress(
+		player,
+		won,
+		falseStart,
+		raceMode,
+		perfectShifts,
+		reactionTime,
+		trapMPH
+	)
+
+	-- Unified non-P2W Reward Stacking Formula:
+	-- FinalCash = floor(Base * (1 + WinStreak + FriendBonus + VIP) * DoubleCash * Timed2xBoost)
+	local winStreakBonus = if won then RetentionService.GetWinStreakBonus(profile) else 0
+	local friendBonus = RetentionService.GetFriendBonus(player)
+	local vipBonus = if MonetizationService.HasPass(profile, "VIPClub") then 0.25 else 0
+	local doubleCashMult = if MonetizationService.HasPass(profile, "DoubleCash") then 2.0 else 1.0
+	local timedBoostMult = if MonetizationService.IsCashBoostActive(profile) then 2.0 else 1.0
+	local additiveMult = 1.0 + winStreakBonus + friendBonus + vipBonus
+	local finalReward = math.floor(totalReward * additiveMult * doubleCashMult * timedBoostMult + 0.5)
+
+	profile.Cash += finalReward
+
+	if tournamentOutcome and tournamentOutcome.Bracket and tournamentOutcome.Bracket.Status == "WON" then
+		local dName = if player.DisplayName ~= "" then player.DisplayName else player.Name
+		LeaderboardService.BroadcastFlex(
+			"TOURNAMENT CHAMPION!",
+			string.format("%s just won the %s!", dName, tostring(tournamentOutcome.Bracket.Name or "Cup")),
+			{ 255, 205, 55 }
+		)
+	end
 
 	local newRecord = false
 	if not falseStart then
@@ -286,6 +412,14 @@ SubmitRaceResult.OnServerInvoke = function(player, payload: any)
 		end
 	end
 
+	LeaderboardService.SubmitRun(
+		player,
+		profile.Stats.BestQuarterET or 99.999,
+		profile.Stats.BestTrapMPH or 0,
+		profile.Stats.Wins or 0,
+		newRecord and (distName == "1/4 Mile")
+	)
+
 	ProfileService.MarkDirty(player)
 	ProfileService.UpdateLeaderstats(player, profile)
 	ProfileService.SaveProfile(player)
@@ -293,11 +427,24 @@ SubmitRaceResult.OnServerInvoke = function(player, payload: any)
 	return {
 		Success = true,
 		Won = won,
-		Reward = totalReward,
+		Reward = finalReward,
+		BaseReward = totalReward,
 		ShiftBonus = shiftBonus,
 		NewRecord = newRecord,
 		TournamentOutcome = tournamentOutcome,
 		StoryOutcome = storyOutcome,
+		BonusBreakdown = {
+			WinStreak = retProg.WinStreak,
+			WinStreakPct = math.floor(winStreakBonus * 100 + 0.5),
+			FriendPct = math.floor(friendBonus * 100 + 0.5),
+			VipPct = math.floor(vipBonus * 100 + 0.5),
+			DoubleCash = doubleCashMult > 1.0,
+			TimedBoost = timedBoostMult > 1.0,
+			SeasonXP = retProg.SeasonXPGained,
+			OnboardingBonus = retProg.OnboardingJustClaimed,
+		},
+		RetentionState = RetentionService.GetState(player),
+		MonetizationState = MonetizationService.GetState(player),
 		Profile = ProfileService.DeepCopy(profile),
 	}
 end

@@ -33,6 +33,7 @@ local ENGINE_VOICES = {
 	Truck = { MinPitch = 0.54, MaxPitch = 1.56, UseV8 = true },
 	Roadster = { MinPitch = 0.76, MaxPitch = 2.15, UseV8 = false },
 	JDM_Widebody = { MinPitch = 0.68, MaxPitch = 2.04, UseV8 = false },
+	Euro_GT = { MinPitch = 0.66, MaxPitch = 1.98, UseV8 = true },
 	ProMod = { MinPitch = 0.48, MaxPitch = 1.48, UseV8 = true },
 	I4 = { MinPitch = 0.72, MaxPitch = 2.10, UseV8 = false },
 	I6 = { MinPitch = 0.64, MaxPitch = 1.96, UseV8 = false },
@@ -201,6 +202,14 @@ function SoundController.UpdatePlayerEngine(
 		-- Gentle low idle purr in the garage
 		targetPitch = currentVoice.MinPitch * 0.92 + math.sin(os.clock() * 6.5) * 0.015
 		targetVol = 0.14
+	elseif mode == "SHOP" then
+		-- Quiet showroom ambiance (no loud idle inside dealership)
+		targetPitch = currentVoice.MinPitch * 0.85
+		targetVol = 0.0
+	elseif mode == "MENU" then
+		-- Distant ambient drag-strip rumble synced loosely to attract race speed
+		targetPitch = 0.72 + rpmNorm * 0.85
+		targetVol = if rpmNorm > 0.05 then (0.04 + rpmNorm * 0.07) else 0.0
 	elseif mode == "DYNO" then
 		targetVol = 0.42 + rpmNorm * 0.34
 	elseif mode == "BURNOUT" then
@@ -330,6 +339,11 @@ end
 
 function SoundController.PlayCashRegister()
 	playOneShot(cashRegister, 1.0, 0.52, 1.2)
+end
+
+function SoundController.PlayMenuClick(isBack: boolean?)
+	local pitch = if isBack then 0.82 else 1.32
+	playOneShot(treeBeep, pitch, 0.22, 0.09)
 end
 
 function SoundController.ToggleMute(): boolean

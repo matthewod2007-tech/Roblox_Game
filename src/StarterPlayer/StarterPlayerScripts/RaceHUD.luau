@@ -17,6 +17,7 @@ export type RaceHUDCallbacks = {
 	OnToggleMute: (() -> boolean)?,
 	OnRaceAgain: () -> (),
 	OnReturnGarage: () -> (),
+	OnReturnMainMenu: (() -> ())?,
 }
 
 local function corner(_parent: Instance, _radius: number)
@@ -148,7 +149,7 @@ function RaceHUD.Create(playerGui: PlayerGui, callbacks: RaceHUDCallbacks)
 	exitBtn.Position = UDim2.new(1, 0, 0, 4)
 	exitBtn.BackgroundColor3 = Color3.fromRGB(40, 44, 58)
 	exitBtn.Font = Enum.Font.GothamBold
-	exitBtn.Text = "BACK TO GARAGE"
+	exitBtn.Text = "EXIT RACE"
 	exitBtn.TextColor3 = Color3.fromRGB(230, 235, 245)
 	exitBtn.TextSize = 12
 	exitBtn.Selectable = false
@@ -527,7 +528,7 @@ function RaceHUD.Create(playerGui: PlayerGui, callbacks: RaceHUDCallbacks)
 
 	local slip = Instance.new("Frame")
 	slip.AnchorPoint = Vector2.new(0.5, 0.5)
-	slip.Size = UDim2.new(0, 456, 0, 448)
+	slip.Size = UDim2.new(0, 456, 0, 492)
 	slip.Position = UDim2.fromScale(0.5, 0.5)
 	slip.BackgroundColor3 = Color3.fromRGB(18, 22, 32)
 	slip.ZIndex = 21
@@ -581,46 +582,74 @@ function RaceHUD.Create(playerGui: PlayerGui, callbacks: RaceHUDCallbacks)
 	pad.PaddingRight = UDim.new(0, 16)
 	pad.Parent = slipText
 
+	local toGarageBtn: TextButton
+	local toMainMenuBtn: TextButton
+
 	local raceAgainBtn = Instance.new("TextButton")
 	raceAgainBtn.Name = "RaceAgainBtn"
-	raceAgainBtn.Size = UDim2.new(0, 194, 0, 50)
-	raceAgainBtn.Position = UDim2.new(0, 24, 1, -72)
+	raceAgainBtn.Size = UDim2.new(0, 198, 0, 46)
+	raceAgainBtn.Position = UDim2.new(0, 24, 1, -110)
 	raceAgainBtn.BackgroundColor3 = Color3.fromRGB(45, 180, 95)
 	raceAgainBtn.Font = Enum.Font.GothamBlack
 	raceAgainBtn.Text = "RACE AGAIN"
 	raceAgainBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-	raceAgainBtn.TextSize = 17
+	raceAgainBtn.TextSize = 15
 	raceAgainBtn.Selectable = true
 	raceAgainBtn.ZIndex = 22
 	raceAgainBtn.Parent = slip
 	corner(raceAgainBtn, 10)
 	raceAgainBtn.Activated:Connect(function()
 		resultsBackdrop.Visible = false
-		if GuiService.SelectedObject == raceAgainBtn or GuiService.SelectedObject == toGarageBtn then
+		if GuiService.SelectedObject == raceAgainBtn or GuiService.SelectedObject == toGarageBtn or GuiService.SelectedObject == toMainMenuBtn then
 			GuiService.SelectedObject = nil
 		end
 		callbacks.OnRaceAgain()
 	end)
 
-	local toGarageBtn = Instance.new("TextButton")
+	toGarageBtn = Instance.new("TextButton")
 	toGarageBtn.Name = "ToGarageBtn"
-	toGarageBtn.Size = UDim2.new(0, 194, 0, 50)
-	toGarageBtn.Position = UDim2.new(1, -218, 1, -72)
-	toGarageBtn.BackgroundColor3 = Color3.fromRGB(58, 68, 92)
+	toGarageBtn.Size = UDim2.new(0, 198, 0, 46)
+	toGarageBtn.Position = UDim2.new(1, -222, 1, -110)
+	toGarageBtn.BackgroundColor3 = Color3.fromRGB(58, 92, 160)
 	toGarageBtn.Font = Enum.Font.GothamBlack
-	toGarageBtn.Text = "GARAGE"
+	toGarageBtn.Text = "CONTINUE"
 	toGarageBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-	toGarageBtn.TextSize = 17
+	toGarageBtn.TextSize = 15
 	toGarageBtn.Selectable = true
 	toGarageBtn.ZIndex = 22
 	toGarageBtn.Parent = slip
 	corner(toGarageBtn, 10)
 	toGarageBtn.Activated:Connect(function()
 		resultsBackdrop.Visible = false
-		if GuiService.SelectedObject == raceAgainBtn or GuiService.SelectedObject == toGarageBtn then
+		if GuiService.SelectedObject == raceAgainBtn or GuiService.SelectedObject == toGarageBtn or GuiService.SelectedObject == toMainMenuBtn then
 			GuiService.SelectedObject = nil
 		end
 		callbacks.OnReturnGarage()
+	end)
+
+	toMainMenuBtn = Instance.new("TextButton")
+	toMainMenuBtn.Name = "ToMainMenuBtn"
+	toMainMenuBtn.Size = UDim2.new(1, -48, 0, 38)
+	toMainMenuBtn.Position = UDim2.new(0, 24, 1, -54)
+	toMainMenuBtn.BackgroundColor3 = Color3.fromRGB(44, 50, 68)
+	toMainMenuBtn.Font = Enum.Font.GothamBlack
+	toMainMenuBtn.Text = "MAIN MENU"
+	toMainMenuBtn.TextColor3 = Color3.fromRGB(220, 230, 248)
+	toMainMenuBtn.TextSize = 13
+	toMainMenuBtn.Selectable = true
+	toMainMenuBtn.ZIndex = 22
+	toMainMenuBtn.Parent = slip
+	corner(toMainMenuBtn, 8)
+	toMainMenuBtn.Activated:Connect(function()
+		resultsBackdrop.Visible = false
+		if GuiService.SelectedObject == raceAgainBtn or GuiService.SelectedObject == toGarageBtn or GuiService.SelectedObject == toMainMenuBtn then
+			GuiService.SelectedObject = nil
+		end
+		if callbacks.OnReturnMainMenu then
+			callbacks.OnReturnMainMenu()
+		else
+			callbacks.OnReturnGarage()
+		end
 	end)
 
 	-----------------------------------------------------------------
@@ -665,7 +694,7 @@ function RaceHUD.Create(playerGui: PlayerGui, callbacks: RaceHUDCallbacks)
 
 		if st.InputMode == "Gamepad" then
 			raceAgainBtn.Text = string.format("%s [%s]", lastPrimaryButtonText, gOk)
-			toGarageBtn.Text = string.format("GARAGE [%s]", gBack)
+			toGarageBtn.Text = string.format("CONTINUE [%s]", gBack)
 			-- Slightly translucent prompt badges when playing on controller
 			gasBtn.BackgroundTransparency = 0.25
 			shiftUpBtn.BackgroundTransparency = 0.25
@@ -673,7 +702,7 @@ function RaceHUD.Create(playerGui: PlayerGui, callbacks: RaceHUDCallbacks)
 			nosBtn.BackgroundTransparency = 0.25
 		else
 			raceAgainBtn.Text = lastPrimaryButtonText
-			toGarageBtn.Text = "GARAGE"
+			toGarageBtn.Text = "CONTINUE"
 			gasBtn.BackgroundTransparency = 0
 			shiftUpBtn.BackgroundTransparency = 0
 			shiftDownBtn.BackgroundTransparency = 0
@@ -692,9 +721,9 @@ function RaceHUD.Create(playerGui: PlayerGui, callbacks: RaceHUDCallbacks)
 			muteBtn.Size = UDim2.fromOffset(48, 32)
 			muteBtn.Position = UDim2.fromOffset(0, 0)
 
-			exitBtn.Size = UDim2.fromOffset(92, 32)
+			exitBtn.Size = UDim2.fromOffset(82, 32)
 			exitBtn.Position = UDim2.new(1, 0, 0, 0)
-			exitBtn.Text = "GARAGE"
+			exitBtn.Text = "MENU"
 			exitBtn.TextSize = 11
 
 			topBar.Size = UDim2.fromOffset(sw, 54)
@@ -709,9 +738,9 @@ function RaceHUD.Create(playerGui: PlayerGui, callbacks: RaceHUDCallbacks)
 			muteBtn.Size = UDim2.fromOffset(42, 34)
 			muteBtn.Position = UDim2.fromOffset(0, 4)
 
-			exitBtn.Size = UDim2.fromOffset(82, 34)
+			exitBtn.Size = UDim2.fromOffset(76, 34)
 			exitBtn.Position = UDim2.new(1, 0, 0, 4)
-			exitBtn.Text = "GARAGE"
+			exitBtn.Text = "MENU"
 			exitBtn.TextSize = 11
 
 			local tbW = math.clamp(sw - 140, 260, 460)
@@ -729,7 +758,7 @@ function RaceHUD.Create(playerGui: PlayerGui, callbacks: RaceHUDCallbacks)
 
 			exitBtn.Size = UDim2.fromOffset(132, 38)
 			exitBtn.Position = UDim2.new(1, 0, 0, 4)
-			exitBtn.Text = "BACK TO GARAGE"
+			exitBtn.Text = "EXIT RACE"
 			exitBtn.TextSize = 12
 
 			local tbW = math.min(560, sw - 290)
@@ -837,7 +866,7 @@ function RaceHUD.Create(playerGui: PlayerGui, callbacks: RaceHUDCallbacks)
 		calloutLbl.Position = UDim2.new(0.5, 0, 0, math.floor(midTop + midH * 0.52))
 
 		-- 5. FINISH RESULTS TIME SLIP MODAL
-		local sScale = math.clamp(math.min((sw - 14) / 456, (sh - 14) / 448), 0.56, 1.0)
+		local sScale = math.clamp(math.min((sw - 14) / 456, (sh - 14) / 492), 0.52, 1.0)
 		slipScale.Scale = sScale
 		local centerX = st.SafeLeft + st.SafeSize.X * 0.5
 		local centerY = st.SafeTop + st.SafeSize.Y * 0.5
@@ -860,7 +889,7 @@ function RaceHUD.Create(playerGui: PlayerGui, callbacks: RaceHUDCallbacks)
 			resultsBackdrop.Visible = false
 			clearGasHold()
 			clearNosHold()
-			if GuiService.SelectedObject == raceAgainBtn or GuiService.SelectedObject == toGarageBtn then
+			if GuiService.SelectedObject == raceAgainBtn or GuiService.SelectedObject == toGarageBtn or GuiService.SelectedObject == toMainMenuBtn then
 				GuiService.SelectedObject = nil
 			end
 		else
@@ -1041,6 +1070,7 @@ function RaceHUD.Create(playerGui: PlayerGui, callbacks: RaceHUDCallbacks)
 		TournamentBanner: string?,
 		CrateLabel: string?,
 		StoryBonusLines: { string }?,
+		BonusLines: { string }?,
 		PrimaryButtonText: string?,
 	})
 		clearGasHold()
@@ -1089,6 +1119,11 @@ function RaceHUD.Create(playerGui: PlayerGui, callbacks: RaceHUDCallbacks)
 		if res.StoryBonusLines then
 			for _, sl in ipairs(res.StoryBonusLines) do
 				table.insert(lines, sl)
+			end
+		end
+		if res.BonusLines then
+			for _, bl in ipairs(res.BonusLines) do
+				table.insert(lines, bl)
 			end
 		end
 		table.insert(lines, "--------------------------------------")

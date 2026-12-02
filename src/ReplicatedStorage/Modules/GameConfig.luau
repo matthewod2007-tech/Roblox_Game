@@ -12,6 +12,8 @@ local TracksData = require(DataFolder:WaitForChild("TracksData"))
 local OpponentsData = require(DataFolder:WaitForChild("OpponentsData"))
 local StoryData = require(DataFolder:WaitForChild("StoryData"))
 local AudioData = require(DataFolder:WaitForChild("AudioData"))
+local RetentionData = require(DataFolder:WaitForChild("RetentionData"))
+local MonetizationData = require(DataFolder:WaitForChild("MonetizationData"))
 
 local GameConfig = {}
 
@@ -24,6 +26,8 @@ GameConfig.Data = {
 	Opponents = OpponentsData,
 	Story = StoryData,
 	Audio = AudioData,
+	Retention = RetentionData,
+	Monetization = MonetizationData,
 }
 
 -- Backwards-compatible v1 exports
@@ -38,13 +42,17 @@ GameConfig.SPOILERS = CosmeticsData.SPOILERS
 GameConfig.LIVERIES = CosmeticsData.LIVERIES
 GameConfig.UNDERGLOW_COLORS = CosmeticsData.UNDERGLOW_COLORS
 GameConfig.TIRE_LETTERING = CosmeticsData.TIRE_LETTERING
+GameConfig.SMOKE_COLORS = CosmeticsData.SMOKE_COLORS
+GameConfig.FLAME_COLORS = CosmeticsData.FLAME_COLORS
 GameConfig.OPPONENTS = OpponentsData.LIST
 GameConfig.LEAGUES = OpponentsData.LEAGUES
 GameConfig.TOURNAMENTS = OpponentsData.TOURNAMENTS
 GameConfig.STORY_CHAPTERS = StoryData.CHAPTERS
 GameConfig.SOUND_IDS = AudioData.SOUND_IDS
+GameConfig.RETENTION = RetentionData
+GameConfig.MONETIZATION = MonetizationData
 
-GameConfig.PROFILE_SCHEMA_VERSION = 2
+GameConfig.PROFILE_SCHEMA_VERSION = 3
 
 GameConfig.DEFAULT_GEAR_RATIOS = {
 	G1 = 3.25,
@@ -138,6 +146,14 @@ function GameConfig.FindTireLetteringByCode(code: string): any?
 	return CosmeticsData.FindTireLetteringByCode(code)
 end
 
+function GameConfig.FindSmokeColorByCode(code: string): any?
+	return CosmeticsData.FindSmokeColorByCode(code)
+end
+
+function GameConfig.FindFlameColorByCode(code: string): any?
+	return CosmeticsData.FindFlameColorByCode(code)
+end
+
 function GameConfig.FindUpgradeAnyCategory(upgradeId: string): (any?, string?)
 	return UpgradesData.FindPartAnyCategory(upgradeId)
 end
@@ -145,19 +161,27 @@ end
 -- Per-car GarageSlot factory (Schema v2)
 function GameConfig.CreateDefaultCarSlot(carId: string, defaultSpoiler: string?): any
 	local car = CarsData.GetById(carId)
-	local defaultColor = car.DefaultColor or { 225, 55, 55 }
+	local defCos = car.DefaultCosmetics
+	local defaultColor = (defCos and defCos.Paint) or car.DefaultColor or { 225, 55, 55 }
+	local defaultRim = (defCos and defCos.RimColor) or { 205, 210, 218 }
+	local defaultUG = (defCos and defCos.UnderglowColor) or { 45, 225, 255 }
+	local resolvedSpoiler = defaultSpoiler
+		or (defCos and defCos.Spoiler)
+		or (if carId == "civic_92" then "ducktail" else "none")
 	return {
 		OwnedUpgrades = UpgradesData.CreateDefaultOwned(),
 		Equipped = UpgradesData.CreateDefaultEquipped(),
 		Cosmetics = {
 			Paint = { defaultColor[1], defaultColor[2], defaultColor[3] },
-			RimColor = { 205, 210, 218 },
-			Spoiler = defaultSpoiler or (if carId == "civic_92" then "ducktail" else "none"),
-			RideHeight = 0.0,
-			Livery = "none",
-			UnderglowEnabled = false,
-			UnderglowColor = { 45, 225, 255 },
-			TireLettering = "none",
+			RimColor = { defaultRim[1], defaultRim[2], defaultRim[3] },
+			Spoiler = resolvedSpoiler,
+			RideHeight = if defCos and type(defCos.RideHeight) == "number" then defCos.RideHeight else 0.0,
+			Livery = (defCos and defCos.Livery) or "none",
+			UnderglowEnabled = if defCos and defCos.UnderglowEnabled == true then true else false,
+			UnderglowColor = { defaultUG[1], defaultUG[2], defaultUG[3] },
+			TireLettering = (defCos and defCos.TireLettering) or "none",
+			SmokeColor = (defCos and defCos.SmokeColor) or "default",
+			FlameColor = (defCos and defCos.FlameColor) or "default",
 		},
 		Tuning = {
 			G1 = GameConfig.DEFAULT_GEAR_RATIOS.G1,
@@ -232,6 +256,43 @@ function GameConfig.CreateDefaultProfile(): any
 			Losses = 0,
 			WinStreak = 0,
 			BestELO = 1000,
+		},
+		Retention = {
+			FirstJoinUnix = 0,
+			OnboardingClaimed = false,
+			WinStreak = 0,
+			BestWinStreak = 0,
+			LoginStreakDay = 0,
+			LastStreakDate = "",
+			ContractDate = "",
+			ContractProgress = {},
+			ClaimedContracts = {},
+			AllContractsBonusDate = "",
+			RedeemedCodes = {},
+			GroupRewardClaimed = false,
+			TestDrivesUsed = {},
+		},
+		Monetization = {
+			CrateKeys = 0,
+			CratesOpened = 0,
+			StarterPackPurchased = false,
+			OwnedPasses = {
+				DoubleCash = false,
+				VIPClub = false,
+				CustomFlex = false,
+			},
+			ActiveBoosts = {
+				Cash2xUntil = 0,
+				Rep2xUntil = 0,
+			},
+			ProcessedReceipts = {},
+		},
+		Season = {
+			SeasonId = RetentionData.SEASON.Id,
+			XP = 0,
+			PremiumUnlocked = false,
+			ClaimedFree = {},
+			ClaimedPremium = {},
 		},
 	}
 end

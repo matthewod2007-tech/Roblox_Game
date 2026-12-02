@@ -6,6 +6,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Conv
 ## [Unreleased]
 
 ### Added
+- **Front-End Main Menu, Play Menu, 2D Car Shop & Auto-Hiding Top Bar:**
+  - `MainMenuUI.luau`: front-end Main Menu (`PLAY`, `GARAGE`, `CAR SHOP`) with animated tire skid marks & pixel smoke burst emerging from the **PIXEL DRAG RACER** title, plus Play Menu (`STORY`, `RACE NOW`, and `PVP` with `COMING SOON` badge).
+  - `TopBarUI.luau`: slim auto-hiding pixel status bar positioned inside the Roblox topbar strip to the right of Roblox menu/chat buttons (auto-hides after 4s idle; returns on PC hover, mobile pull-tab tap, Gamepad Select, or cash change).
+  - New 2D Pixel **Car Shop Showroom** scene (`SHOP` mode: night-city skyline window, neon `"PIXEL MOTORS"` sign, stocked parts counter, checker floor, sweeping spotlights, rotating turntable) and looping **2-Car Attract Race** (`MENU` mode: random catalog cars racing on random biomes) in `PixelWorld2D.luau`.
+  - Buy-in-Shop / Install-in-Garage parts flow: `ShopService.BuyUpgrade` now adds purchased parts to inventory (supporting any owned car via `◀ CAR ▶` switcher in Parts Store), and `ShopService.EquipUpgrade` installs them from the Garage's **Install Parts** inventory.
+  - Scene-aware `GarageUI.luau` (`GARAGE`, `SHOP`, `STORY`, `RACEHUB`) replacing the single 7-button dock, plus `CONTINUE` & `MAIN MENU` actions on the `RaceHUD.luau` Time Slip.
 - **Phase 4 — Story Mode ("Street to Apex" Campaign):**
   - 5-chapter, 32-event Story Campaign in `StoryData.luau` (`Cold Start`, `Harbor Heat`, `Neon Midnight`, `Coastline Thunder`, `The Apex Crown`) with 5 Specialty Challenges (`Reaction Trial`, `Dial-In Bracket`, `Wet Launch`, `Top-Speed Trap`, `Sleeper Spec`), Best-of-3 Chapter Bosses, Track Unlocks, and Pink-Slip Boss Car rematches.
   - 5 exclusive **Pink-Slip Boss Trophy Cars** in `CarsData.luau` (`boss_frostbite_wrx`, `boss_dockside_s15`, `boss_wangan_gtr`, `boss_ironhorse_hemi`, `boss_sovereign_x`, 29 total cars) with custom Boss cosmetics and buy/sell protection.

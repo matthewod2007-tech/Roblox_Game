@@ -232,6 +232,39 @@ if (Test-Path $dataDir) {
         }
     }
 
+    # Cross-check: MonetizationData & RetentionData car IDs + Crate Drop Odds sum == 100.0%
+    $monText = Get-TextOrEmpty (Join-Path $dataDir "MonetizationData.luau")
+    $retText = Get-TextOrEmpty (Join-Path $dataDir "RetentionData.luau")
+    if ($monText -ne "") {
+        foreach ($m in [regex]::Matches($monText, '\bCarId\s*=\s*"([^"]+)"')) {
+            $mcid = $m.Groups[1].Value
+            if (-not $carIds.Contains($mcid)) {
+                Add-Err "MonetizationData references unknown CarId '$mcid'."
+            }
+        }
+        $lootSection = [regex]::Match($monText, 'MonetizationData\.CRATE_LOOT_TABLE\s*=\s*\{(?s)(.*?)\n\}')
+        if ($lootSection.Success) {
+            $sumPct = 0.0
+            foreach ($cm in [regex]::Matches($lootSection.Groups[1].Value, '\bChancePct\s*=\s*([0-9.]+)')) {
+                $sumPct += [double]$cm.Groups[1].Value
+            }
+            if ([math]::Abs($sumPct - 100.0) -gt 0.01) {
+                Add-Err ("MonetizationData.CRATE_LOOT_TABLE ChancePct sums to {0}% (expected 100.0%)." -f $sumPct)
+            }
+            else {
+                Add-Pass "MonetizationData Crate Drop Odds verified (100.0% exact)."
+            }
+        }
+    }
+    if ($retText -ne "") {
+        foreach ($m in [regex]::Matches($retText, '\bCarId\s*=\s*"([^"]+)"')) {
+            $rtcid = $m.Groups[1].Value
+            if (-not $carIds.Contains($rtcid)) {
+                Add-Err "RetentionData references unknown CarId '$rtcid'."
+            }
+        }
+    }
+
     Add-Pass ("Data modules verified: {0} cars, {1} upgrades, {2} tracks, {3} opponents, {4} story IDs." -f $carIds.Count, $upgradeIds.Count, $trackIds.Count, $oppIds.Count, $storyIds.Count)
 }
 else {

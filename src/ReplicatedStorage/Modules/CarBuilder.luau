@@ -179,6 +179,18 @@ local BODY_PRESETS = {
 		HoodHeight = 0.35,
 		WheelRadius = 1.45,
 	},
+	Euro_GT = {
+		Length = 15.6,
+		Width = 7.1,
+		WheelBase = 5.0,
+		LowerHeight = 1.76,
+		CabinLen = 6.0,
+		CabinHeight = 1.50,
+		CabinOffsetX = -0.8,
+		HoodLen = 5.6,
+		HoodHeight = 0.40,
+		WheelRadius = 1.52,
+	},
 }
 
 local LETTERING_COLORS = {
@@ -342,6 +354,12 @@ function CarBuilder.Build(config: CarVisualConfig, parent: Instance): CarRig
 			local cy = baseY + lowerH * (if (ci % 2 == 0) then 0.66 else 0.42)
 			addBody("CheckDecal_" .. ci, Vector3.new(1.05, 0.42, W + 0.16), CFrame.new(cx, cy, 0), stripeColor)
 		end
+	elseif livery == "most_wanted" then
+		local mwBlue = Color3.fromRGB(16, 74, 156)
+		addBody("MWRearBlue", Vector3.new(L * 0.24, lowerH * 0.72, W + 0.14), CFrame.new(-L * 0.38, baseY + lowerH * 0.44, 0), mwBlue)
+		addBody("MWFrontBlue", Vector3.new(L * 0.30, lowerH * 0.62, W + 0.14), CFrame.new(L * 0.34, baseY + lowerH * 0.62, 0), mwBlue)
+		addBody("MWSlash1", Vector3.new(L * 0.36, 0.42, W + 0.18), CFrame.new(-0.4, baseY + lowerH * 0.56, 0) * CFrame.Angles(0, 0, math.rad(-20)), mwBlue)
+		addBody("MWSlash2", Vector3.new(L * 0.32, 0.42, W + 0.18), CFrame.new(0.6, baseY + lowerH * 0.36, 0) * CFrame.Angles(0, 0, math.rad(-20)), mwBlue)
 	end
 
 	-- Underglow Neon Kit!

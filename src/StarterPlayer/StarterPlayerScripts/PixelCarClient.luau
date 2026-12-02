@@ -5,6 +5,7 @@
 -- keyboard/touch/gamepad input handling, audio, and UI coordination.
 
 local GuiService = game:GetService("GuiService")
+local MarketplaceService = game:GetService("MarketplaceService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
@@ -26,7 +27,10 @@ local InputResponsive = require(script.Parent:WaitForChild("InputResponsive"))
 local PixelWorld2D = require(script.Parent:WaitForChild("PixelWorld2D"))
 local RaceHUD = require(script.Parent:WaitForChild("RaceHUD"))
 local GarageUI = require(script.Parent:WaitForChild("GarageUI"))
+local MainMenuUI = require(script.Parent:WaitForChild("MainMenuUI"))
+local TopBarUI = require(script.Parent:WaitForChild("TopBarUI"))
 local DialogueUI = require(script.Parent:WaitForChild("DialogueUI"))
+local LiveOpsUI = require(script.Parent:WaitForChild("LiveOpsUI"))
 local SoundController = require(script.Parent:WaitForChild("SoundController"))
 
 ---------------------------------------------------------------------
@@ -69,6 +73,7 @@ end)
 -- RemoteFunctions
 local GetPlayerData = Remotes:WaitForChild("GetPlayerData") :: RemoteFunction
 local BuyUpgrade = Remotes:WaitForChild("BuyUpgrade") :: RemoteFunction
+local EquipUpgrade = Remotes:WaitForChild("EquipUpgrade") :: RemoteFunction
 local BuyCar = Remotes:WaitForChild("BuyCar") :: RemoteFunction
 local SelectCar = Remotes:WaitForChild("SelectCar") :: RemoteFunction
 local SellCar = Remotes:WaitForChild("SellCar") :: RemoteFunction
@@ -80,6 +85,20 @@ local GetTournamentState = Remotes:WaitForChild("GetTournamentState") :: RemoteF
 local AbandonTournament = Remotes:WaitForChild("AbandonTournament") :: RemoteFunction
 local StartStoryEvent = Remotes:WaitForChild("StartStoryEvent") :: RemoteFunction
 local GetStorySeriesState = Remotes:WaitForChild("GetStorySeriesState") :: RemoteFunction
+local GetLiveOpsState = Remotes:WaitForChild("GetLiveOpsState") :: RemoteFunction
+local ClaimOnboarding = Remotes:WaitForChild("ClaimOnboarding") :: RemoteFunction
+local ClaimDailyStreak = Remotes:WaitForChild("ClaimDailyStreak") :: RemoteFunction
+local ClaimPlaytimeGift = Remotes:WaitForChild("ClaimPlaytimeGift") :: RemoteFunction
+local ClaimContract = Remotes:WaitForChild("ClaimContract") :: RemoteFunction
+local RedeemCode = Remotes:WaitForChild("RedeemCode") :: RemoteFunction
+local ClaimGroupReward = Remotes:WaitForChild("ClaimGroupReward") :: RemoteFunction
+local ClaimSeasonTier = Remotes:WaitForChild("ClaimSeasonTier") :: RemoteFunction
+local OpenCrate = Remotes:WaitForChild("OpenCrate") :: RemoteFunction
+local RequestStudioTestPurchase = Remotes:WaitForChild("RequestStudioTestPurchase") :: RemoteFunction
+local GetLeaderboards = Remotes:WaitForChild("GetLeaderboards") :: RemoteFunction
+local StartTestDrive = Remotes:WaitForChild("StartTestDrive") :: RemoteFunction
+local ServerAnnouncement = Remotes:WaitForChild("ServerAnnouncement") :: RemoteEvent
+local ProfileUpdated = Remotes:WaitForChild("ProfileUpdated") :: RemoteEvent
 
 ---------------------------------------------------------------------
 -- CLIENT STATE (PURE 2D PIXEL WORLD)
@@ -87,13 +106,20 @@ local GetStorySeriesState = Remotes:WaitForChild("GetStorySeriesState") :: Remot
 local BURNOUT_X = -17
 local BURNOUT_MAX_TIME = 5.5
 
-local mode: "GARAGE" | "DYNO" | "BURNOUT" | "STAGING" | "RACING" | "FINISHED" = "GARAGE"
+type AppScreen = "MAIN_MENU" | "PLAY_MENU" | "STORY" | "RACEHUB" | "GARAGE" | "SHOP"
+
+local screen: AppScreen = "MAIN_MENU"
+local raceLaunchScreen: AppScreen = "RACEHUB"
+local mode: "MENU" | "GARAGE" | "SHOP" | "DYNO" | "BURNOUT" | "STAGING" | "RACING" | "FINISHED" = "MENU"
 local profile: any = GameConfig.CreateDefaultProfile()
 local stats = CarPhysics.ComputeStats(profile)
 local activeTrack: any = GameConfig.GetTrackById("alpine_highway")
 local activeTournament: any = nil
 local activeStorySeries: any = nil
 local pendingPostDialogue: { lines: any, subtitle: string }? = nil
+local pendingTestDriveOfferCarId: string? = nil
+local liveRetState: any = nil
+local liveMonState: any = nil
 
 -- Pure 2D Pixel World Renderer (DisplayOrder = 0)
 local world2D = PixelWorld2D.Create(playerGui)
@@ -116,7 +142,8 @@ local camShake = 0.0
 
 -- Race runtime state
 local raceSession = {
-	RaceMode = "STANDARD" :: "STANDARD" | "QUICK_RACE" | "TOURNAMENT" | "STORY",
+	RaceMode = "STANDARD" :: "STANDARD" | "QUICK_RACE" | "TOURNAMENT" | "STORY" | "TEST_DRIVE",
+	TestDriveCarId = nil :: string?,
 	StoryEvent = nil :: any,
 	StorySeries = nil :: any,
 	LastStoryCompleted = false,
@@ -158,16 +185,48 @@ local dynoPeaked = false
 
 local raceHud: any = nil
 local garageUi: any = nil
+local mainMenuUi: any = nil
+local topBarUi: any = nil
 local dialogueUi: any = nil
+local liveOpsUi: any = nil
 
 ---------------------------------------------------------------------
 -- CAR SPAWNING / VISUAL REFRESH (PURE 2D PIXEL SPRITES)
 ---------------------------------------------------------------------
-local function rebuildPlayerCar()
+local function rebuildPlayerCar(overrideCarId: string?)
+	if overrideCarId then
+		local carDef = GameConfig.GetCarById(overrideCarId)
+		local defSlot = GameConfig.CreateDefaultCarSlot(overrideCarId)
+		local tempProfile = {
+			SelectedCar = overrideCarId,
+			GarageSlots = { [overrideCarId] = defSlot },
+		}
+		stats = CarPhysics.ComputeStats(tempProfile, overrideCarId)
+		SoundController.SetCarProfile(carDef.Style, "eng_0", stats.MaxPSI, carDef.SoundProfile, stats.ExhaustPitchMod)
+		world2D.SetPlayerSmokeColor(defSlot.Cosmetics.SmokeColor)
+		playerSprite = world2D.SetPlayerCar({
+			CarId = overrideCarId,
+			Paint = defSlot.Cosmetics.Paint,
+			RimColor = defSlot.Cosmetics.RimColor,
+			Spoiler = defSlot.Cosmetics.Spoiler,
+			RideHeight = defSlot.Cosmetics.RideHeight,
+			Livery = defSlot.Cosmetics.Livery,
+			UnderglowEnabled = defSlot.Cosmetics.UnderglowEnabled,
+			UnderglowColor = defSlot.Cosmetics.UnderglowColor,
+			TireLettering = defSlot.Cosmetics.TireLettering,
+			FlameColor = defSlot.Cosmetics.FlameColor,
+			ExhaustFlameScale = stats.ExhaustFlameScale,
+			TurboVisual = stats.TurboVisual,
+			TireVisual = stats.TireVisual,
+		})
+		return
+	end
+
 	stats = CarPhysics.ComputeStats(profile)
 	local carDef = GameConfig.GetCarById(profile.SelectedCar)
 	local slot = GameConfig.GetCarSlot(profile)
 	SoundController.SetCarProfile(carDef.Style, slot.Equipped.Engine, stats.MaxPSI, carDef.SoundProfile, stats.ExhaustPitchMod)
+	world2D.SetPlayerSmokeColor(slot.Cosmetics.SmokeColor)
 	playerSprite = world2D.SetPlayerCar({
 		CarId = profile.SelectedCar,
 		Paint = slot.Cosmetics.Paint,
@@ -178,6 +237,7 @@ local function rebuildPlayerCar()
 		UnderglowEnabled = slot.Cosmetics.UnderglowEnabled,
 		UnderglowColor = slot.Cosmetics.UnderglowColor,
 		TireLettering = slot.Cosmetics.TireLettering,
+		FlameColor = slot.Cosmetics.FlameColor,
 		ExhaustFlameScale = stats.ExhaustFlameScale,
 		TurboVisual = stats.TurboVisual,
 		TireVisual = stats.TireVisual,
@@ -202,10 +262,43 @@ local function spawnAICar(opp: any)
 end
 
 ---------------------------------------------------------------------
--- MODE TRANSITIONS
+-- SCREEN & MODE TRANSITIONS
 ---------------------------------------------------------------------
-local function enterGarage()
-	mode = "GARAGE"
+local function syncProfileToUI()
+	if garageUi then
+		garageUi.UpdateProfile(profile)
+	end
+	if topBarUi then
+		topBarUi.UpdateProfile(profile)
+	end
+	if liveOpsUi then
+		liveOpsUi.UpdateState(profile, liveRetState, liveMonState)
+	end
+	if mainMenuUi and liveRetState then
+		local starterAvail = if liveMonState then (liveMonState.StarterPackAvailable == true) else false
+		mainMenuUi.SetLiveOpsBadges(
+			liveRetState.ReadyRewardsCount or 0,
+			liveRetState.ReadySeasonCount or 0,
+			starterAvail
+		)
+	end
+end
+
+local function refreshLiveOpsState()
+	task.spawn(function()
+		local ok, res = pcall(function()
+			return GetLiveOpsState:InvokeServer()
+		end)
+		if ok and res and res.Success then
+			liveRetState = res.Retention
+			liveMonState = res.Monetization
+			syncProfileToUI()
+		end
+	end)
+end
+
+local function enterScreen(target: AppScreen, initialTab: string?)
+	screen = target
 	keyGas = false
 	uiGas = false
 	padGas = 0.0
@@ -216,22 +309,58 @@ local function enterGarage()
 	dynoTimer = 0
 	InputResponsive.StopHaptics()
 
-	aiSprite = world2D.SetAICar(nil)
-	world2D.SetMode("GARAGE")
-
 	raceHud.SetVisible(false)
-	garageUi.SetVisible(true)
-	garageUi.SetDynoDisplay(false)
-	garageUi.UpdateProfile(profile)
-	task.defer(function()
-		if mode == "GARAGE" and not (dialogueUi and dialogueUi.IsVisible()) then
-			garageUi.FocusDefault()
-		end
-	end)
+	if liveOpsUi then
+		liveOpsUi.SetHudVisible(target == "MAIN_MENU" or target == "GARAGE" or target == "SHOP")
+	end
+	if topBarUi then
+		topBarUi.SetVisible(true)
+		topBarUi.UpdateProfile(profile)
+		topBarUi.Reveal()
+	end
 
-	if playerSprite then
-		playerSprite:SetEffects(0, false, false, false, false)
-		playerSprite:SetPose(0, 0, 0)
+	if target == "MAIN_MENU" or target == "PLAY_MENU" or target == "STORY" or target == "RACEHUB" then
+		mode = "MENU"
+		if world2D.GetMode() ~= "MENU" then
+			world2D.StartMenuAttract()
+		end
+		if target == "MAIN_MENU" then
+			garageUi.SetVisible(false)
+			mainMenuUi.SetView("MAIN")
+		elseif target == "PLAY_MENU" then
+			garageUi.SetVisible(false)
+			mainMenuUi.SetView("PLAY")
+		else
+			mainMenuUi.SetView("HIDDEN")
+			garageUi.ShowScene(target :: any, initialTab)
+		end
+	elseif target == "GARAGE" then
+		mode = "GARAGE"
+		world2D.StopMenuAttract()
+		mainMenuUi.SetView("HIDDEN")
+		aiSprite = world2D.SetAICar(nil)
+		world2D.SetMode("GARAGE")
+		rebuildPlayerCar()
+		if playerSprite then
+			playerSprite:SetEffects(0, false, false, false, false)
+			playerSprite:SetPose(0, 0, 0)
+		end
+		garageUi.ShowScene("GARAGE", initialTab)
+		garageUi.SetDynoDisplay(false)
+		garageUi.UpdateProfile(profile)
+	elseif target == "SHOP" then
+		mode = "SHOP"
+		world2D.StopMenuAttract()
+		mainMenuUi.SetView("HIDDEN")
+		aiSprite = world2D.SetAICar(nil)
+		world2D.SetMode("SHOP")
+		rebuildPlayerCar()
+		if playerSprite then
+			playerSprite:SetEffects(0, false, false, false, false)
+			playerSprite:SetPose(0, 0, 0)
+		end
+		garageUi.ShowScene("SHOP", initialTab or "DEALERSHIP")
+		garageUi.UpdateProfile(profile)
 	end
 end
 
@@ -313,9 +442,10 @@ local function startRaceWithOpponent(
 	trackId: string,
 	distanceName: string,
 	isAuto: boolean,
-	raceMode: ("STANDARD" | "QUICK_RACE" | "TOURNAMENT" | "STORY"),
+	raceMode: ("STANDARD" | "QUICK_RACE" | "TOURNAMENT" | "STORY" | "TEST_DRIVE"),
 	storyEvent: any?,
-	storySeries: any?
+	storySeries: any?,
+	testDriveCarId: string?
 )
 	loadTrackBiome(trackId)
 	local validDist = if GameConfig.TrackSupportsDistance(activeTrack.Id, distanceName)
@@ -323,10 +453,16 @@ local function startRaceWithOpponent(
 		else GameConfig.GetTrackDefaultDistance(activeTrack.Id)
 	local distFt = GameConfig.TRACK.DISTANCES[validDist] or 1320
 
-	stats = CarPhysics.ComputeStats(profile)
+	if raceMode == "TEST_DRIVE" and testDriveCarId then
+		local defSlot = GameConfig.CreateDefaultCarSlot(testDriveCarId)
+		stats = CarPhysics.ComputeStats({ SelectedCar = testDriveCarId, GarageSlots = { [testDriveCarId] = defSlot } }, testDriveCarId)
+	else
+		stats = CarPhysics.ComputeStats(profile)
+	end
 	local aiPlan = CarPhysics.CreateAIRacePlan(opp, validDist, activeTrack)
 
 	raceSession.RaceMode = raceMode
+	raceSession.TestDriveCarId = testDriveCarId
 	raceSession.StoryEvent = storyEvent
 	raceSession.StorySeries = storySeries
 	raceSession.LastStoryCompleted = false
@@ -361,6 +497,7 @@ local function startRaceWithOpponent(
 	raceSession.Sim = CarPhysics.CreateSimState(stats)
 
 	mode = "BURNOUT"
+	raceLaunchScreen = if raceMode == "STORY" then "STORY" elseif raceMode == "TEST_DRIVE" then "SHOP" else "RACEHUB"
 	keyGas = false
 	uiGas = false
 	padGas = 0.0
@@ -370,10 +507,22 @@ local function startRaceWithOpponent(
 	padNosBtn = false
 	GuiService.SelectedObject = nil
 
+	world2D.StopMenuAttract()
+	mainMenuUi.SetView("HIDDEN")
 	garageUi.SetVisible(false)
+	if liveOpsUi then
+		liveOpsUi.SetHudVisible(false)
+		liveOpsUi.CloseModal()
+	end
+	if topBarUi then
+		topBarUi.SetVisible(false)
+	end
 	raceHud.SetVisible(true)
 	local headerTag = activeTrack.ShortName or activeTrack.Name
-	if raceMode == "TOURNAMENT" and activeTournament then
+	if raceMode == "TEST_DRIVE" and testDriveCarId then
+		local tdCar = GameConfig.GetCarById(testDriveCarId)
+		headerTag = "TEST DRIVE • " .. string.upper(tdCar.Name)
+	elseif raceMode == "TOURNAMENT" and activeTournament then
 		local rNames = { "QF", "SF", "FINALS" }
 		headerTag = (rNames[activeTournament.CurrentRound] or "CUP") .. " • " .. headerTag
 	elseif raceMode == "QUICK_RACE" then
@@ -384,6 +533,8 @@ local function startRaceWithOpponent(
 	raceHud.ConfigureRace(validDist, isAuto, stats.NosDuration > 0, headerTag)
 	if raceMode == "STORY" and storyEvent then
 		raceHud.SetObjective(buildStoryObjectiveText(storyEvent, storySeries), Color3.fromRGB(255, 225, 90))
+	elseif raceMode == "TEST_DRIVE" and testDriveCarId then
+		raceHud.SetObjective("FREE 1-RUN TEST DRIVE — FEEL THE POWER!", Color3.fromRGB(115, 230, 255))
 	end
 	raceHud.SetBurnoutVisible(true)
 	raceHud.UpdateBurnout(raceSession.Sim.TireTemp, BURNOUT_MAX_TIME)
@@ -399,9 +550,8 @@ local function startRaceWithOpponent(
 	world2D.SetMode("RACE")
 	world2D.SetTreeState(0, false, false)
 
-	if not playerSprite then
-		rebuildPlayerCar()
-	end
+	-- Rebuild player car (using Test Drive car override when in TEST_DRIVE mode!)
+	rebuildPlayerCar(if raceMode == "TEST_DRIVE" then testDriveCarId else nil)
 	if playerSprite then
 		playerSprite:SetEffects(0, false, false, true, world2D.IsNightBiome())
 		playerSprite:SetPose(0, 0, 0)
@@ -447,7 +597,11 @@ local function startStoryEvent(eventId: string, isAuto: boolean, skipPreDialogue
 			and (not res.Series or (res.Series.GameNum or 1) <= 1)
 
 		if shouldShowPre then
+			mainMenuUi.SetView("HIDDEN")
 			garageUi.SetVisible(false)
+			if topBarUi then
+				topBarUi.SetVisible(false)
+			end
 			dialogueUi.Show(ev.PreDialogue, ev.Name, function()
 				startRaceWithOpponent(opp, ev.TrackId, ev.DistanceName, isAuto, "STORY", ev, res.Series)
 			end)
@@ -513,6 +667,7 @@ local function finishRace(falseStart: boolean)
 		local ok, res = pcall(function()
 			return SubmitRaceResult:InvokeServer({
 				RaceMode = raceSession.RaceMode,
+				TestDriveCarId = raceSession.TestDriveCarId,
 				StoryEventId = if raceSession.StoryEvent then raceSession.StoryEvent.Id else nil,
 				TrackId = raceSession.Track.Id,
 				OpponentId = raceSession.Opponent.Id,
@@ -529,12 +684,55 @@ local function finishRace(falseStart: boolean)
 
 		if ok and res and res.Success then
 			profile = res.Profile
-			garageUi.UpdateProfile(profile)
+			if res.RetentionState then
+				liveRetState = res.RetentionState
+			end
+			if res.MonetizationState then
+				liveMonState = res.MonetizationState
+			end
+			syncProfileToUI()
 
 			local tBanner: string? = nil
 			local crateLabel: string? = nil
 			local storyBonusLines: { string }? = nil
+			local bonusLines: { string } = {}
 			local primaryText = "RACE AGAIN"
+
+			if res.IsTestDrive then
+				tBanner = "TEST DRIVE COMPLETE!"
+				primaryText = "BACK TO SHOP"
+				pendingTestDriveOfferCarId = res.TestDriveCarId or raceSession.TestDriveCarId
+			end
+
+			if res.BonusBreakdown then
+				local bb = res.BonusBreakdown
+				local multTags = {}
+				if (bb.WinStreakPct or 0) > 0 then
+					table.insert(multTags, string.format("STREAK +%d%%", bb.WinStreakPct))
+				end
+				if (bb.FriendPct or 0) > 0 then
+					table.insert(multTags, string.format("FRIEND +%d%%", bb.FriendPct))
+				end
+				if (bb.VipPct or 0) > 0 then
+					table.insert(multTags, string.format("VIP +%d%%", bb.VipPct))
+				end
+				if bb.DoubleCash then
+					table.insert(multTags, "2x PASS")
+				end
+				if bb.TimedBoost then
+					table.insert(multTags, "2x BOOST")
+				end
+				if #multTags > 0 then
+					table.insert(bonusLines, "MULTIPLIERS:    " .. table.concat(multTags, " • "))
+				end
+				if (bb.SeasonXP or 0) > 0 then
+					table.insert(bonusLines, string.format("SEASON PASS:    +%d XP", bb.SeasonXP))
+				end
+				if bb.OnboardingBonus then
+					table.insert(bonusLines, "ROOKIE BONUS:   +$2,500 + 1x FREE CRATE KEY!")
+					SoundController.PlayCashRegister()
+				end
+			end
 
 			if res.TournamentOutcome then
 				local tout = res.TournamentOutcome
@@ -610,6 +808,7 @@ local function finishRace(falseStart: boolean)
 				TournamentBanner = tBanner,
 				CrateLabel = crateLabel,
 				StoryBonusLines = storyBonusLines,
+				BonusLines = if #bonusLines > 0 then bonusLines else nil,
 				PrimaryButtonText = primaryText,
 			})
 		else
@@ -736,36 +935,325 @@ end
 ---------------------------------------------------------------------
 -- CREATE UIs
 ---------------------------------------------------------------------
-local function exitRaceToGarage(openTab: string?)
-	enterGarage()
+local function exitRace(overrideScreen: AppScreen?)
+	local dest = overrideScreen or raceLaunchScreen
+	enterScreen(dest)
+	if pendingTestDriveOfferCarId then
+		local tdId = pendingTestDriveOfferCarId
+		pendingTestDriveOfferCarId = nil
+		if liveOpsUi then
+			liveOpsUi.ShowTestDriveOffer(tdId)
+		end
+		return
+	end
 	if pendingPostDialogue then
 		local pd = pendingPostDialogue
 		pendingPostDialogue = nil
+		if topBarUi then
+			topBarUi.SetVisible(false)
+		end
+		garageUi.SetVisible(false)
+		mainMenuUi.SetView("HIDDEN")
 		dialogueUi.Show(pd.lines, pd.subtitle, function()
-			if openTab then
-				garageUi.OpenTab(openTab)
-			end
+			enterScreen(dest)
 		end)
-	elseif openTab then
-		garageUi.OpenTab(openTab)
 	end
 end
 
 local function toggleMute(): boolean
 	local isMuted = SoundController.ToggleMute()
+	if topBarUi then
+		topBarUi.SetMutedVisual(isMuted)
+	end
 	if garageUi then
 		garageUi.SetMutedVisual(isMuted)
 	end
 	if raceHud then
 		raceHud.SetMutedVisual(isMuted)
 	end
-	if mode == "GARAGE" or mode == "DYNO" then
-		garageUi.ShowToast(if isMuted then "Audio Muted" else "Audio Unmuted", false)
+	local msg = if isMuted then "Audio Muted" else "Audio Unmuted"
+	if mode == "GARAGE" or mode == "SHOP" or mode == "DYNO" or screen == "STORY" or screen == "RACEHUB" then
+		garageUi.ShowToast(msg, false)
+	elseif screen == "MAIN_MENU" or screen == "PLAY_MENU" then
+		mainMenuUi.ShowToast(msg, false)
 	end
 	return isMuted
 end
 
+local function showLiveToast(msg: string, isError: boolean?)
+	if screen == "MAIN_MENU" or screen == "PLAY_MENU" then
+		mainMenuUi.ShowToast(msg, isError)
+	else
+		garageUi.ShowToast(msg, isError)
+	end
+end
+
+local function handlePurchase(kind: "GAMEPASS" | "PRODUCT", key: string)
+	local mon = GameConfig.MONETIZATION
+	local def = if kind == "GAMEPASS" then mon.FindGamepassByKey(key) else mon.FindProductByKey(key)
+	if not def then
+		return
+	end
+	local assetId = tonumber(def.Id) or 0
+	if assetId > 0 then
+		if kind == "GAMEPASS" then
+			MarketplaceService:PromptGamePassPurchase(localPlayer, assetId)
+		else
+			MarketplaceService:PromptProductPurchase(localPlayer, assetId)
+		end
+	elseif RunService:IsStudio() and mon.ALLOW_STUDIO_TEST_PURCHASES then
+		task.spawn(function()
+			local ok, res = pcall(function()
+				return RequestStudioTestPurchase:InvokeServer(kind, key)
+			end)
+			if ok and res then
+				if res.Success and res.Profile then
+					profile = res.Profile
+					if res.MonetizationState then
+						liveMonState = res.MonetizationState
+					end
+					if mode == "GARAGE" or mode == "SHOP" then
+						rebuildPlayerCar()
+					end
+					syncProfileToUI()
+					SoundController.PlayCashRegister()
+					showLiveToast(res.Message or "Test purchase complete!", false)
+				else
+					showLiveToast(res.Message or "Purchase unavailable.", true)
+				end
+			end
+		end)
+	else
+		showLiveToast("Creator Hub Asset ID not configured yet!", true)
+	end
+end
+
+liveOpsUi = LiveOpsUI.Create(playerGui, {
+	OnQuickStartOnboarding = function()
+		local ob = GameConfig.RETENTION.ONBOARDING
+		startRace(ob.StarterOpponentId, ob.StarterTrackId, ob.StarterDistance, false)
+	end,
+	OnClaimDailyStreak = function()
+		task.spawn(function()
+			local ok, res = pcall(function()
+				return ClaimDailyStreak:InvokeServer()
+			end)
+			if ok and res then
+				if res.Success and res.Profile then
+					profile = res.Profile
+					liveRetState = res.RetentionState or liveRetState
+					syncProfileToUI()
+					showLiveToast(res.Message or "Daily streak claimed!", false)
+				else
+					showLiveToast(res.Message or "Already claimed today!", true)
+				end
+			end
+		end)
+	end,
+	OnClaimPlaytimeGift = function(giftId)
+		task.spawn(function()
+			local ok, res = pcall(function()
+				return ClaimPlaytimeGift:InvokeServer(giftId)
+			end)
+			if ok and res then
+				if res.Success and res.Profile then
+					profile = res.Profile
+					liveRetState = res.RetentionState or liveRetState
+					syncProfileToUI()
+					showLiveToast(res.Message or "Playtime gift claimed!", false)
+				else
+					showLiveToast(res.Message or "Gift not ready yet.", true)
+				end
+			end
+		end)
+	end,
+	OnClaimContract = function(contractId)
+		task.spawn(function()
+			local ok, res = pcall(function()
+				return ClaimContract:InvokeServer(contractId)
+			end)
+			if ok and res then
+				if res.Success and res.Profile then
+					profile = res.Profile
+					liveRetState = res.RetentionState or liveRetState
+					syncProfileToUI()
+					showLiveToast(res.Message or "Contract claimed!", false)
+				else
+					showLiveToast(res.Message or "Contract incomplete.", true)
+				end
+			end
+		end)
+	end,
+	OnRedeemCode = function(code)
+		task.spawn(function()
+			local ok, res = pcall(function()
+				return RedeemCode:InvokeServer(code)
+			end)
+			if ok and res then
+				if res.Success and res.Profile then
+					profile = res.Profile
+					liveRetState = res.RetentionState or liveRetState
+					syncProfileToUI()
+					SoundController.PlayCashRegister()
+					showLiveToast(res.Message or "Code redeemed!", false)
+				else
+					showLiveToast(res.Message or "Invalid code.", true)
+				end
+			end
+		end)
+	end,
+	OnClaimGroupReward = function()
+		task.spawn(function()
+			local ok, res = pcall(function()
+				return ClaimGroupReward:InvokeServer()
+			end)
+			if ok and res then
+				if res.Success and res.Profile then
+					profile = res.Profile
+					liveRetState = res.RetentionState or liveRetState
+					syncProfileToUI()
+					showLiveToast(res.Message or "Club chest unlocked!", false)
+				else
+					showLiveToast(res.Message or "Cannot claim chest.", true)
+				end
+			end
+		end)
+	end,
+	OnClaimSeasonTier = function(tierNum, track)
+		task.spawn(function()
+			local ok, res = pcall(function()
+				return ClaimSeasonTier:InvokeServer(tierNum, track)
+			end)
+			if ok and res then
+				if res.Success and res.Profile then
+					profile = res.Profile
+					liveRetState = res.RetentionState or liveRetState
+					syncProfileToUI()
+					showLiveToast(res.Message or "Season tier claimed!", false)
+				else
+					showLiveToast(res.Message or "Tier locked.", true)
+				end
+			end
+		end)
+	end,
+	OnOpenCrate = function()
+		task.spawn(function()
+			local ok, res = pcall(function()
+				return OpenCrate:InvokeServer()
+			end)
+			if ok and res and res.Success and res.Item then
+				profile = res.Profile
+				liveMonState = res.MonetizationState or liveMonState
+				syncProfileToUI()
+				SoundController.PlayCashRegister()
+				liveOpsUi.ShowCrateResult(res.Item)
+			else
+				showLiveToast((res and res.Message) or "No Crate Keys!", true)
+				liveOpsUi.OpenModal("STORE", "CRATES")
+			end
+		end)
+	end,
+	OnPurchaseGamepass = function(passKey)
+		handlePurchase("GAMEPASS", passKey)
+	end,
+	OnPurchaseProduct = function(productKey)
+		handlePurchase("PRODUCT", productKey)
+	end,
+	OnRequestLeaderboards = function()
+		task.spawn(function()
+			local ok, res = pcall(function()
+				return GetLeaderboards:InvokeServer()
+			end)
+			if ok and res and res.Success then
+				liveOpsUi.SetLeaderboards(res)
+			end
+		end)
+	end,
+	OnBuyCarFromOffer = function(carId)
+		task.spawn(function()
+			local ok, res = pcall(function()
+				return BuyCar:InvokeServer(carId)
+			end)
+			if ok and res and res.Success and res.Profile then
+				profile = res.Profile
+				if mode == "GARAGE" or mode == "SHOP" then
+					rebuildPlayerCar()
+				end
+				syncProfileToUI()
+				SoundController.PlayCashRegister()
+				showLiveToast(res.Message or "Car purchased!", false)
+			else
+				local car = GameConfig.FindCarById(carId)
+				if car and (profile.Cash or 0) < (car.Price or 0) then
+					liveOpsUi.ShowShortOnCash(car.Name, car.Price, profile.Cash or 0)
+				else
+					showLiveToast((res and res.Message) or "Cannot buy car.", true)
+				end
+			end
+		end)
+	end,
+})
+
+ServerAnnouncement.OnClientEvent:Connect(function(payload)
+	if liveOpsUi then
+		liveOpsUi.ShowAnnouncement(payload)
+	end
+end)
+
+ProfileUpdated.OnClientEvent:Connect(function(payload)
+	if type(payload) ~= "table" then
+		return
+	end
+	if payload.Profile then
+		profile = payload.Profile
+		if mode == "GARAGE" or mode == "SHOP" then
+			rebuildPlayerCar()
+		end
+		syncProfileToUI()
+		refreshLiveOpsState()
+	end
+	if payload.Toast and payload.Toast ~= "" then
+		SoundController.PlayCashRegister()
+		showLiveToast(payload.Toast, payload.IsError == true)
+	end
+end)
+
 dialogueUi = DialogueUI.Create(playerGui)
+
+topBarUi = TopBarUI.Create(playerGui, {
+	OnToggleMute = function()
+		return toggleMute()
+	end,
+	OnOpenStore = function()
+		SoundController.PlayMenuClick(false)
+		liveOpsUi.OpenModal("STORE", "CASH")
+	end,
+})
+
+mainMenuUi = MainMenuUI.Create(playerGui, {
+	OnOpenPlayMenu = function()
+		enterScreen("PLAY_MENU")
+	end,
+	OnOpenGarage = function()
+		enterScreen("GARAGE")
+	end,
+	OnOpenShop = function()
+		enterScreen("SHOP", "DEALERSHIP")
+	end,
+	OnOpenStory = function()
+		enterScreen("STORY")
+	end,
+	OnOpenRaceNow = function()
+		enterScreen("RACEHUB")
+	end,
+	OnBackToMain = function()
+		enterScreen("MAIN_MENU")
+	end,
+	OnOpenLiveOps = function(modalName, subTab)
+		refreshLiveOpsState()
+		liveOpsUi.OpenModal(modalName :: any, subTab)
+	end,
+})
 
 raceHud = RaceHUD.Create(playerGui, {
 	OnGasChanged = function(pressed)
@@ -787,8 +1275,10 @@ raceHud = RaceHUD.Create(playerGui, {
 		return toggleMute()
 	end,
 	OnRaceAgain = function()
-		if raceSession.RaceMode == "TOURNAMENT" then
-			enterGarage()
+		if raceSession.RaceMode == "TEST_DRIVE" then
+			exitRace("SHOP")
+		elseif raceSession.RaceMode == "TOURNAMENT" then
+			enterScreen("RACEHUB")
 			if activeTournament then
 				garageUi.SetTournamentState(activeTournament, true)
 			end
@@ -796,7 +1286,7 @@ raceHud = RaceHUD.Create(playerGui, {
 			if activeStorySeries and activeStorySeries.EventId == raceSession.StoryEvent.Id then
 				startStoryEvent(raceSession.StoryEvent.Id, raceSession.IsAuto, true)
 			elseif raceSession.LastStoryCompleted then
-				exitRaceToGarage("STORY")
+				exitRace("STORY")
 			else
 				startStoryEvent(raceSession.StoryEvent.Id, raceSession.IsAuto, true)
 			end
@@ -807,7 +1297,10 @@ raceHud = RaceHUD.Create(playerGui, {
 		end
 	end,
 	OnReturnGarage = function()
-		exitRaceToGarage(nil)
+		exitRace(nil)
+	end,
+	OnReturnMainMenu = function()
+		exitRace("MAIN_MENU")
 	end,
 })
 
@@ -830,10 +1323,9 @@ garageUi = GarageUI.Create(playerGui, {
 				if res.Success and res.Tournament then
 					if res.Profile then
 						profile = res.Profile
-						garageUi.UpdateProfile(profile)
+						syncProfileToUI()
 					end
 					activeTournament = res.Tournament
-					loadTrackBiome(activeTournament.TrackId)
 					SoundController.PlayCashRegister()
 					garageUi.ShowToast(res.Message or "Entered tournament!", false)
 					garageUi.SetTournamentState(activeTournament, true)
@@ -863,23 +1355,43 @@ garageUi = GarageUI.Create(playerGui, {
 		end)
 	end,
 	OnSelectTrack = function(trackId)
-		loadTrackBiome(trackId)
-		garageUi.ShowToast("Track loaded: " .. activeTrack.Name, false)
+		-- Remember track choice without disrupting the menu attract race!
+		activeTrack = GameConfig.GetTrackById(trackId)
+		garageUi.ShowToast("Track selected: " .. activeTrack.Name, false)
 	end,
-	OnBuyOrEquipUpgrade = function(category, upgradeId)
+	OnBuyUpgrade = function(category, upgradeId, carId)
 		task.spawn(function()
 			local ok, res = pcall(function()
-				return BuyUpgrade:InvokeServer(category, upgradeId)
+				return BuyUpgrade:InvokeServer(category, upgradeId, carId)
 			end)
 			if ok and res then
 				if res.Success and res.Profile then
 					profile = res.Profile
-					rebuildPlayerCar()
-					garageUi.UpdateProfile(profile)
+					syncProfileToUI()
 					SoundController.PlayCashRegister()
-					garageUi.ShowToast(res.Message or "Part updated!", false)
+					garageUi.ShowToast(res.Message or "Bought part — install it in the Garage!", false)
 				else
 					garageUi.ShowToast(res.Message or "Cannot purchase part.", true)
+				end
+			end
+		end)
+	end,
+	OnEquipUpgrade = function(category, upgradeId, carId)
+		task.spawn(function()
+			local ok, res = pcall(function()
+				return EquipUpgrade:InvokeServer(category, upgradeId, carId)
+			end)
+			if ok and res then
+				if res.Success and res.Profile then
+					profile = res.Profile
+					if mode == "GARAGE" or mode == "SHOP" then
+						rebuildPlayerCar()
+					end
+					syncProfileToUI()
+					SoundController.PlayMenuClick(false)
+					garageUi.ShowToast(res.Message or "Part installed!", false)
+				else
+					garageUi.ShowToast(res.Message or "Cannot install part.", true)
 				end
 			end
 		end)
@@ -897,10 +1409,14 @@ garageUi = GarageUI.Create(playerGui, {
 			if ok and res then
 				if res.Success and res.Profile then
 					profile = res.Profile
-					rebuildPlayerCar()
-					garageUi.UpdateProfile(profile)
+					if mode == "GARAGE" or mode == "SHOP" then
+						rebuildPlayerCar()
+					end
+					syncProfileToUI()
 					if not owned then
 						SoundController.PlayCashRegister()
+					else
+						SoundController.PlayMenuClick(false)
 					end
 					garageUi.ShowToast(res.Message or "Car selected!", false)
 				else
@@ -908,6 +1424,93 @@ garageUi = GarageUI.Create(playerGui, {
 				end
 			end
 		end)
+	end,
+	OnPreviewCar = function(carId)
+		if mode ~= "SHOP" then
+			return
+		end
+		if not carId then
+			rebuildPlayerCar()
+			if playerSprite then
+				playerSprite:SetEffects(0, false, false, false, false)
+				playerSprite:SetPose(0, 0, 0)
+			end
+			return
+		end
+		local carDef = GameConfig.FindCarById(carId)
+		if not carDef then
+			return
+		end
+		SoundController.PlayMenuClick(false)
+		local ownedSlot = profile.GarageSlots and profile.GarageSlots[carId]
+		if type(ownedSlot) == "table" then
+			local carStats = CarPhysics.ComputeStats(profile, carId)
+			playerSprite = world2D.SetPlayerCar({
+				CarId = carId,
+				Paint = ownedSlot.Cosmetics.Paint,
+				RimColor = ownedSlot.Cosmetics.RimColor,
+				Spoiler = ownedSlot.Cosmetics.Spoiler,
+				RideHeight = ownedSlot.Cosmetics.RideHeight,
+				Livery = ownedSlot.Cosmetics.Livery,
+				UnderglowEnabled = ownedSlot.Cosmetics.UnderglowEnabled,
+				UnderglowColor = ownedSlot.Cosmetics.UnderglowColor,
+				TireLettering = ownedSlot.Cosmetics.TireLettering,
+				ExhaustFlameScale = carStats.ExhaustFlameScale,
+				TurboVisual = carStats.TurboVisual,
+				TireVisual = carStats.TireVisual,
+			})
+		else
+			local sig = carDef.DefaultCosmetics or carDef.BossCosmetics
+			playerSprite = world2D.SetPlayerCar({
+				CarId = carId,
+				Paint = (sig and sig.Paint) or carDef.DefaultColor,
+				RimColor = (sig and sig.RimColor) or { 205, 210, 218 },
+				Spoiler = (sig and sig.Spoiler) or "none",
+				RideHeight = if sig and type(sig.RideHeight) == "number" then sig.RideHeight else -0.10,
+				Livery = (sig and sig.Livery) or "none",
+				UnderglowEnabled = if sig and sig.UnderglowEnabled == true then true else false,
+				UnderglowColor = (sig and sig.UnderglowColor) or { 45, 225, 255 },
+				TireLettering = (sig and sig.TireLettering) or "none",
+				ExhaustFlameScale = 1.15,
+				TurboVisual = "None",
+				TireVisual = "Sport",
+			})
+		end
+		if playerSprite then
+			playerSprite:SetEffects(0, false, false, false, false)
+			playerSprite:SetPose(0, 0, 0)
+		end
+	end,
+	OnTestDriveCar = function(carId)
+		task.spawn(function()
+			local ok, res = pcall(function()
+				return StartTestDrive:InvokeServer(carId)
+			end)
+			if ok and res and res.Success then
+				if res.Profile then
+					profile = res.Profile
+					syncProfileToUI()
+				end
+				SoundController.PlayMenuClick(false)
+				local tdSlot = GameConfig.CreateDefaultCarSlot(carId)
+				local tdStats = CarPhysics.ComputeStats({ SelectedCar = carId, GarageSlots = { [carId] = tdSlot } }, carId)
+				local paceOpp = CarPhysics.GenerateQuickMatchOpponent(tdStats)
+				startRaceWithOpponent(paceOpp, "pro_dragway", "1/4 Mile", false, "TEST_DRIVE", nil, nil, carId)
+			else
+				garageUi.ShowToast((res and res.Message) or "Test drive already used!", true)
+			end
+		end)
+	end,
+	OnShortOnCash = function(itemName, price)
+		if liveOpsUi then
+			liveOpsUi.ShowShortOnCash(itemName, price, profile.Cash or 0)
+		end
+	end,
+	OnOpenLiveOps = function(modalName, subTab)
+		refreshLiveOpsState()
+		if liveOpsUi then
+			liveOpsUi.OpenModal(modalName :: any, subTab)
+		end
 	end,
 	OnSellCar = function(carId)
 		task.spawn(function()
@@ -917,8 +1520,10 @@ garageUi = GarageUI.Create(playerGui, {
 			if ok and res then
 				if res.Success and res.Profile then
 					profile = res.Profile
-					rebuildPlayerCar()
-					garageUi.UpdateProfile(profile)
+					if mode == "GARAGE" or mode == "SHOP" then
+						rebuildPlayerCar()
+					end
+					syncProfileToUI()
 					SoundController.PlayCashRegister()
 					garageUi.ShowToast(res.Message or "Car sold!", false)
 				else
@@ -934,8 +1539,10 @@ garageUi = GarageUI.Create(playerGui, {
 			end)
 			if ok and res and res.Success and res.Profile then
 				profile = res.Profile
-				rebuildPlayerCar()
-				garageUi.UpdateProfile(profile)
+				if mode == "GARAGE" or mode == "SHOP" then
+					rebuildPlayerCar()
+				end
+				syncProfileToUI()
 			end
 		end)
 	end,
@@ -946,13 +1553,25 @@ garageUi = GarageUI.Create(playerGui, {
 			end)
 			if ok and res and res.Success and res.Profile then
 				profile = res.Profile
-				garageUi.UpdateProfile(profile)
+				syncProfileToUI()
 				garageUi.ShowToast("Gearbox tune saved!", false)
 			end
 		end)
 	end,
 	OnStartDyno = function()
 		startDynoRun()
+	end,
+	OnBackToMenu = function()
+		SoundController.PlayMenuClick(true)
+		if screen == "STORY" or screen == "RACEHUB" then
+			enterScreen("PLAY_MENU")
+		else
+			enterScreen("MAIN_MENU")
+		end
+	end,
+	OnNavigateScene = function(targetScene, targetTab)
+		SoundController.PlayMenuClick(false)
+		enterScreen(targetScene :: AppScreen, targetTab)
 	end,
 	OnToggleMute = function()
 		return toggleMute()
@@ -970,6 +1589,37 @@ local function isActiveDrivingMode(): boolean
 	return mode == "BURNOUT" or mode == "STAGING" or mode == "RACING"
 end
 
+local function handleBackNavigation()
+	if liveOpsUi and liveOpsUi.HandleBack() then
+		SoundController.PlayMenuClick(true)
+		return
+	end
+	if mode == "FINISHED" then
+		if raceHud and raceHud.IsResultsVisible() then
+			exitRace(nil)
+		end
+		return
+	end
+	if mode == "GARAGE" or mode == "SHOP" then
+		if not garageUi.HandleBack() then
+			SoundController.PlayMenuClick(true)
+			enterScreen("MAIN_MENU")
+		end
+		return
+	end
+	if mode == "MENU" then
+		if screen == "STORY" or screen == "RACEHUB" then
+			if not garageUi.HandleBack() then
+				SoundController.PlayMenuClick(true)
+				enterScreen("PLAY_MENU")
+			end
+		elseif screen == "PLAY_MENU" then
+			SoundController.PlayMenuClick(true)
+			enterScreen("MAIN_MENU")
+		end
+	end
+end
+
 UserInputService.InputBegan:Connect(function(input, gp)
 	if dialogueUi and dialogueUi.IsVisible() then
 		return
@@ -980,6 +1630,11 @@ UserInputService.InputBegan:Connect(function(input, gp)
 	if isGamepadInput(input) then
 		if kc == Enum.KeyCode.ButtonL3 then
 			toggleMute()
+			return
+		elseif kc == Enum.KeyCode.ButtonSelect then
+			if topBarUi and (mode == "MENU" or mode == "GARAGE" or mode == "SHOP") then
+				topBarUi.Toggle()
+			end
 			return
 		end
 
@@ -999,14 +1654,12 @@ UserInputService.InputBegan:Connect(function(input, gp)
 			return
 		end
 
-		if mode == "FINISHED" then
-			if kc == Enum.KeyCode.ButtonB and raceHud and raceHud.IsResultsVisible() then
-				exitRaceToGarage(nil)
-			end
+		if kc == Enum.KeyCode.ButtonB then
+			handleBackNavigation()
 			return
 		end
 
-		if mode == "GARAGE" then
+		if mode == "GARAGE" or mode == "SHOP" or (mode == "MENU" and (screen == "STORY" or screen == "RACEHUB")) then
 			if kc == Enum.KeyCode.ButtonL1 then
 				garageUi.CycleTab(-1)
 			elseif kc == Enum.KeyCode.ButtonR1 then
@@ -1023,9 +1676,7 @@ UserInputService.InputBegan:Connect(function(input, gp)
 					lastGarageTriggerTime = now
 					garageUi.CycleSubTab(1)
 				end
-			elseif kc == Enum.KeyCode.ButtonB then
-				garageUi.HandleBack()
-			elseif kc == Enum.KeyCode.ButtonY then
+			elseif kc == Enum.KeyCode.ButtonY and mode == "GARAGE" then
 				if not garageUi.IsBracketOpen() and not garageUi.IsPanelOpen() then
 					startDynoRun()
 				end
@@ -1048,6 +1699,8 @@ UserInputService.InputBegan:Connect(function(input, gp)
 		keyNos = true
 	elseif kc == Enum.KeyCode.M then
 		toggleMute()
+	elseif kc == Enum.KeyCode.Backspace then
+		handleBackNavigation()
 	end
 end)
 
@@ -1086,12 +1739,14 @@ UserInputService.InputEnded:Connect(function(input)
 	end
 end)
 
--- Auto-focus Garage UI if player switches to Gamepad while in Garage
+-- Auto-focus active menu/garage UI if player switches to Gamepad
 InputResponsive.OnChanged(function(st)
-	if st.InputMode == "Gamepad" and mode == "GARAGE" and not (dialogueUi and dialogueUi.IsVisible()) then
+	if st.InputMode == "Gamepad" and not (dialogueUi and dialogueUi.IsVisible()) then
 		if not GuiService.SelectedObject then
 			task.defer(function()
-				if mode == "GARAGE" then
+				if mode == "MENU" and (screen == "MAIN_MENU" or screen == "PLAY_MENU") then
+					mainMenuUi.FocusDefault()
+				elseif mode == "GARAGE" or mode == "SHOP" or screen == "STORY" or screen == "RACEHUB" then
 					garageUi.FocusDefault()
 				end
 			end)
@@ -1117,6 +1772,28 @@ RunService.RenderStepped:Connect(function(dt)
 	local shakeY = (math.random() - 0.5) * camShake * 14
 
 	local layoutSt = InputResponsive.GetState()
+
+	if mode == "MENU" then
+		local avgSpeed = world2D.StepMenuAttract(clampedDt)
+		local speedNorm = math.clamp(avgSpeed / 240, 0, 1)
+		local simRPM = stats.IdleRPM + (stats.Redline - stats.IdleRPM) * speedNorm
+		SoundController.UpdatePlayerEngine(simRPM, stats.IdleRPM, stats.Redline, speedNorm, "MENU", false, 0, false, clampedDt)
+		SoundController.UpdateAIEngine(false, 0, 999, clampedDt)
+		return
+	end
+
+	if mode == "SHOP" then
+		local shopBob = math.sin(os.clock() * 2.4) * 0.25
+		world2D.RenderShop({
+			PanelOpen = garageUi.IsPanelOpen(),
+			PitchDeg = 0,
+			BobPx = shopBob,
+			Dt = clampedDt,
+		})
+		SoundController.UpdatePlayerEngine(stats.IdleRPM, stats.IdleRPM, stats.Redline, 0, "SHOP", false, 0, false, clampedDt)
+		SoundController.UpdateAIEngine(false, 0, 999, clampedDt)
+		return
+	end
 
 	if mode == "GARAGE" then
 		-- Subtle idle engine hum vibration in 2D Pixel Garage Bay
@@ -1510,10 +2187,9 @@ RunService.RenderStepped:Connect(function(dt)
 end)
 
 ---------------------------------------------------------------------
--- BOOTSTRAP: LOAD DEFAULT TRACK, FETCH PROFILE & ENTER GARAGE
+-- BOOTSTRAP: FETCH PROFILE & LAUNCH INTO MAIN MENU
 ---------------------------------------------------------------------
 task.spawn(function()
-	loadTrackBiome("alpine_highway")
 	local ok, data = pcall(function()
 		return GetPlayerData:InvokeServer()
 	end)
@@ -1534,8 +2210,10 @@ task.spawn(function()
 		activeStorySeries = sData
 		garageUi.SetStorySeriesState(activeStorySeries)
 	end
-	rebuildPlayerCar()
-	enterGarage()
+	stats = CarPhysics.ComputeStats(profile)
+	syncProfileToUI()
+	refreshLiveOpsState()
+	enterScreen("MAIN_MENU")
 end)
 
 return true

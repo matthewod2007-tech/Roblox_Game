@@ -305,6 +305,11 @@ function TournamentService.RecordHeatResult(
 			b.CrateReward = crateReward
 			bonusPrize += crateCash
 			profile.Stats.TournamentsWon = (profile.Stats.TournamentsWon or 0) + 1
+			if profile.Monetization then
+				profile.Monetization.CrateKeys = (profile.Monetization.CrateKeys or 0) + 1
+				crateReward.BonusKey = 1
+				crateReward.Label = crateReward.Label .. " + 1x KEY!"
+			end
 			statusMessage = string.format("TOURNAMENT CHAMPION! WON %s!", b.Name)
 		end
 	else

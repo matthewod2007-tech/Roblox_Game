@@ -56,6 +56,15 @@ export type GarageRenderState = {
 	Dt: number,
 }
 
+export type ShopRenderState = {
+	PanelOpen: boolean,
+	PitchDeg: number,
+	BobPx: number,
+	Dt: number,
+}
+
+export type WorldMode = "GARAGE" | "RACE" | "SHOP" | "MENU"
+
 local function rgb(arr: { number }?, fallback: Color3): Color3
 	if arr and #arr >= 3 then
 		return Color3.fromRGB(arr[1], arr[2], arr[3])
@@ -227,7 +236,7 @@ function PixelWorld2D.Create(playerGui: PlayerGui)
 	stage.Parent = gui
 
 	local currentTrack: any = GameConfig.GetTrackById("alpine_highway")
-	local currentMode: "GARAGE" | "RACE" = "GARAGE"
+	local currentMode: WorldMode = "GARAGE"
 
 	local playerSprite: PixelCar2D.CarSprite2D? = nil
 	local aiSprite: PixelCar2D.CarSprite2D? = nil
@@ -357,6 +366,209 @@ function PixelWorld2D.Create(playerGui: PlayerGui)
 	garageCarSlot.Parent = garageBayAnchor
 
 	-----------------------------------------------------------------
+	-- 1B. 2D PIXEL CAR SHOP (Showroom Floor + Parts Counter)
+	-----------------------------------------------------------------
+	local shopView = Instance.new("Frame")
+	shopView.Name = "ShopView"
+	shopView.Size = UDim2.fromScale(1, 1)
+	shopView.BackgroundColor3 = Color3.fromRGB(20, 22, 36)
+	shopView.BorderSizePixel = 0
+	shopView.ClipsDescendants = true
+	shopView.Visible = false
+	shopView.Parent = stage
+
+	-- Back wall + ceiling strip with recessed light fixtures
+	makeBox(shopView, UDim2.fromScale(0, 0), UDim2.fromScale(1, 0.72), Color3.fromRGB(30, 33, 52), 1, 0, "ShowroomWall")
+	makeBox(shopView, UDim2.fromScale(0, 0), UDim2.fromScale(1, 0.05), Color3.fromRGB(18, 20, 32), 2, 0, "Ceiling")
+	for i = 0, 5 do
+		local fx = 0.06 + i * 0.17
+		makeBox(shopView, UDim2.fromScale(fx, 0.05), UDim2.fromScale(0.08, 0.012), Color3.fromRGB(250, 244, 220), 3, 0, "CeilingLight")
+	end
+	-- Wall panel seams
+	for i = 0, 11 do
+		makeBox(shopView, UDim2.fromScale(i / 12, 0.05), UDim2.fromScale(0.004, 0.67), Color3.fromRGB(26, 28, 46), 2)
+	end
+
+	-- Big showroom window with pixel night-city skyline
+	local shopWindow = makeBox(shopView, UDim2.fromScale(0.04, 0.14), UDim2.fromScale(0.64, 0.38), Color3.fromRGB(28, 22, 64), 3, 0, "ShowroomWindow")
+	shopWindow.ClipsDescendants = true
+	local windowSky = {
+		Color3.fromRGB(26, 18, 58),
+		Color3.fromRGB(44, 26, 86),
+		Color3.fromRGB(72, 36, 110),
+		Color3.fromRGB(120, 52, 124),
+		Color3.fromRGB(176, 76, 120),
+	}
+	for bi, col in ipairs(windowSky) do
+		makeBox(shopWindow, UDim2.fromScale(0, (bi - 1) * 0.2), UDim2.fromScale(1, 0.2), col, 3)
+	end
+	local skylineRng = Random.new(4242)
+	local bx = 0.0
+	while bx < 1.0 do
+		local bw = 0.05 + skylineRng:NextNumber() * 0.07
+		local bh = 0.30 + skylineRng:NextNumber() * 0.55
+		local shade = skylineRng:NextInteger(14, 30)
+		local building = makeBox(shopWindow, UDim2.fromScale(bx, 1 - bh), UDim2.fromScale(bw, bh), Color3.fromRGB(shade, shade + 2, shade + 14), 4)
+		for wy = 0, 7 do
+			for wx = 0, 2 do
+				if skylineRng:NextNumber() < 0.42 then
+					makeBox(
+						building,
+						UDim2.fromScale(0.14 + wx * 0.28, 0.06 + wy * 0.11),
+						UDim2.fromScale(0.14, 0.05),
+						if skylineRng:NextNumber() < 0.7 then Color3.fromRGB(255, 214, 112) else Color3.fromRGB(130, 220, 255),
+						5
+					)
+				end
+			end
+		end
+		bx += bw + 0.008
+	end
+	-- Window mullions, sill & glass glare stripes
+	for _, mx in ipairs({ 0.0, 0.333, 0.666 }) do
+		makeBox(shopWindow, UDim2.fromScale(mx, 0), UDim2.fromScale(0.012, 1), Color3.fromRGB(70, 76, 98), 7)
+	end
+	makeBox(shopWindow, UDim2.fromScale(0.988, 0), UDim2.fromScale(0.012, 1), Color3.fromRGB(70, 76, 98), 7)
+	makeBox(shopWindow, UDim2.fromScale(0, 0), UDim2.fromScale(1, 0.03), Color3.fromRGB(70, 76, 98), 7)
+	makeBox(shopWindow, UDim2.fromScale(0, 0.96), UDim2.fromScale(1, 0.04), Color3.fromRGB(70, 76, 98), 7)
+	for _, gx in ipairs({ 0.08, 0.13, 0.44, 0.47, 0.76 }) do
+		makeBox(shopWindow, UDim2.fromScale(gx, 0.03), UDim2.fromScale(0.012, 0.93), Color3.fromRGB(235, 240, 255), 6, 0.86)
+	end
+
+	-- Celebration pennant string across the window top
+	local pennantColors = { Color3.fromRGB(235, 60, 70), Color3.fromRGB(255, 210, 60), Color3.fromRGB(60, 140, 240), Color3.fromRGB(70, 220, 120) }
+	makeBox(shopView, UDim2.fromScale(0.04, 0.115), UDim2.fromScale(0.64, 0.004), Color3.fromRGB(190, 196, 212), 8)
+	for pi = 0, 15 do
+		makeBox(shopView, UDim2.fromScale(0.05 + pi * 0.04, 0.119), UDim2.fromScale(0.014, 0.022), pennantColors[(pi % 4) + 1], 8)
+	end
+
+	-- Neon "PIXEL MOTORS" sign above the parts counter
+	local neonSign = makeBox(shopView, UDim2.fromScale(0.72, 0.13), UDim2.fromScale(0.25, 0.12), Color3.fromRGB(14, 12, 26), 5, 0, "NeonSign")
+	local neonStroke = Instance.new("UIStroke")
+	neonStroke.Color = Color3.fromRGB(255, 70, 200)
+	neonStroke.Thickness = 3
+	neonStroke.LineJoinMode = Enum.LineJoinMode.Miter
+	neonStroke.Parent = neonSign
+	local neonTitle = makePixelLabel(neonSign, UDim2.fromScale(0.05, 0.08), UDim2.fromScale(0.9, 0.56), "PIXEL MOTORS", Color3.fromRGB(255, 92, 210), 6)
+	neonTitle.Font = Enum.Font.Arcade
+	local neonSub = makePixelLabel(neonSign, UDim2.fromScale(0.08, 0.64), UDim2.fromScale(0.84, 0.28), "DEALERSHIP & PARTS", Color3.fromRGB(90, 230, 255), 6)
+
+	-- Parts counter with stocked shelves + cash register
+	local partsWall = makeBox(shopView, UDim2.fromScale(0.72, 0.28), UDim2.fromScale(0.25, 0.30), Color3.fromRGB(40, 44, 66), 4, 0, "PartsShelves")
+	for si = 0, 2 do
+		local sy = 0.30 + si * 0.33
+		makeBox(partsWall, UDim2.fromScale(0, sy), UDim2.fromScale(1, 0.05), Color3.fromRGB(150, 110, 70), 5)
+	end
+	-- Shelf 1: turbos (grey snails) + NOS bottles
+	for ti = 0, 2 do
+		local tb = makeBox(partsWall, UDim2.fromScale(0.06 + ti * 0.16, 0.10), UDim2.fromScale(0.11, 0.20), Color3.fromRGB(170, 178, 192), 6)
+		makeBox(tb, UDim2.fromScale(0.3, 0.3), UDim2.fromScale(0.4, 0.4), Color3.fromRGB(90, 96, 110), 7)
+	end
+	for ni = 0, 2 do
+		local nb = makeBox(partsWall, UDim2.fromScale(0.58 + ni * 0.13, 0.04), UDim2.fromScale(0.08, 0.26), Color3.fromRGB(40, 110, 230), 6)
+		makeBox(nb, UDim2.fromScale(0.2, 0), UDim2.fromScale(0.6, 0.18), Color3.fromRGB(235, 240, 250), 7)
+	end
+	-- Shelf 2: stacked tires
+	for ti = 0, 4 do
+		local tire = makeBox(partsWall, UDim2.fromScale(0.05 + ti * 0.185, 0.40), UDim2.fromScale(0.15, 0.23), Color3.fromRGB(22, 22, 26), 6)
+		makeBox(tire, UDim2.fromScale(0.3, 0.3), UDim2.fromScale(0.4, 0.4), Color3.fromRGB(150, 156, 168), 7)
+	end
+	-- Shelf 3: exhaust tips + oil cans
+	for ei = 0, 3 do
+		makeBox(partsWall, UDim2.fromScale(0.06 + ei * 0.12, 0.80), UDim2.fromScale(0.09, 0.13), Color3.fromRGB(200, 206, 218), 6)
+	end
+	for oi = 0, 2 do
+		makeBox(partsWall, UDim2.fromScale(0.58 + oi * 0.13, 0.74), UDim2.fromScale(0.09, 0.19), Color3.fromRGB(235, 150, 40), 6)
+	end
+	local counter = makeBox(shopView, UDim2.fromScale(0.70, 0.58), UDim2.fromScale(0.29, 0.14), Color3.fromRGB(196, 56, 70), 5, 0, "PartsCounter")
+	makeBox(counter, UDim2.fromScale(0, 0), UDim2.fromScale(1, 0.14), Color3.fromRGB(235, 236, 244), 6)
+	makeBox(counter, UDim2.fromScale(0.06, 0.36), UDim2.fromScale(0.88, 0.1), Color3.fromRGB(255, 210, 60), 6)
+	local register = makeBox(shopView, UDim2.fromScale(0.89, 0.525), UDim2.fromScale(0.07, 0.06), Color3.fromRGB(52, 56, 70), 6, 0, "CashRegister")
+	local registerScreen = makeBox(register, UDim2.fromScale(0.12, 0.12), UDim2.fromScale(0.76, 0.36), Color3.fromRGB(70, 240, 140), 7)
+
+	-- Polished checker showroom floor with soft reflection band
+	local shopFloor = makeBox(shopView, UDim2.fromScale(0, 0.72), UDim2.fromScale(1, 0.28), Color3.fromRGB(196, 200, 214), 4, 0, "ShowroomFloor")
+	makeBox(shopFloor, UDim2.fromScale(0, 0), UDim2.fromScale(1, 0.04), Color3.fromRGB(90, 96, 116), 5)
+	for row = 0, 2 do
+		for col = 0, 19 do
+			if (row + col) % 2 == 0 then
+				makeBox(shopFloor, UDim2.fromScale(col / 20, 0.04 + row * 0.32), UDim2.fromScale(1 / 20, 0.32), Color3.fromRGB(58, 62, 80), 5)
+			end
+		end
+	end
+	makeBox(shopFloor, UDim2.fromScale(0, 0.04), UDim2.fromScale(1, 0.18), Color3.fromRGB(255, 255, 255), 6, 0.9)
+
+	-- Sweeping showroom spotlight cones (stacked translucent pixel slabs)
+	type Spotlight = { Root: Frame, BaseX: number, Phase: number }
+	local spotlights: { Spotlight } = {}
+	for si, baseX in ipairs({ 0.30, 0.56 }) do
+		local cone = Instance.new("Frame")
+		cone.Name = "Spotlight_" .. si
+		cone.BackgroundTransparency = 1
+		cone.BorderSizePixel = 0
+		cone.AnchorPoint = Vector2.new(0.5, 0)
+		cone.Position = UDim2.fromScale(baseX, 0.05)
+		cone.Size = UDim2.fromScale(0.26, 0.70)
+		cone.ZIndex = 9
+		cone.Parent = shopView
+		for k = 0, 6 do
+			local wFrac = 0.18 + k * 0.137
+			makeBox(cone, UDim2.fromScale(0.5 - wFrac / 2, k / 7), UDim2.fromScale(wFrac, 1 / 7 + 0.002), Color3.fromRGB(255, 246, 214), 9, 0.93)
+		end
+		table.insert(spotlights, { Root = cone, BaseX = baseX, Phase = si * 1.7 })
+	end
+
+	-- Showcase turntable rig (same responsive framing as the garage bay)
+	local shopBayAnchor = Instance.new("Frame")
+	shopBayAnchor.Name = "ShopBayAnchor"
+	shopBayAnchor.BackgroundTransparency = 1
+	shopBayAnchor.BorderSizePixel = 0
+	shopBayAnchor.AnchorPoint = Vector2.new(0.5, 0.5)
+	shopBayAnchor.Position = UDim2.fromScale(0.5, 0.62)
+	shopBayAnchor.Size = UDim2.fromOffset(520, 221)
+	shopBayAnchor.ZIndex = 10
+	shopBayAnchor.Parent = shopView
+
+	local turntable = makeBox(shopBayAnchor, UDim2.fromScale(0.02, 0.84), UDim2.fromScale(0.96, 0.10), Color3.fromRGB(48, 52, 68), 6, 0, "Turntable")
+	makeBox(shopBayAnchor, UDim2.fromScale(0.06, 0.94), UDim2.fromScale(0.88, 0.05), Color3.fromRGB(28, 30, 42), 6, 0, "TurntableBase")
+	makeBox(turntable, UDim2.fromScale(0, 0), UDim2.fromScale(1, 0.18), Color3.fromRGB(255, 205, 60), 7)
+	turntable.ClipsDescendants = true
+	local turntableStripes: { Frame } = {}
+	for ts = 1, 6 do
+		table.insert(turntableStripes, makeBox(turntable, UDim2.fromScale((ts - 1) / 6, 0.18), UDim2.fromScale(0.05, 0.82), Color3.fromRGB(86, 92, 114), 7))
+	end
+
+	local shopCarSlot = Instance.new("Frame")
+	shopCarSlot.Name = "ShopCarSlot"
+	shopCarSlot.BackgroundTransparency = 1
+	shopCarSlot.BorderSizePixel = 0
+	shopCarSlot.Size = UDim2.fromScale(1, 1)
+	shopCarSlot.ZIndex = 10
+	shopCarSlot.Parent = shopBayAnchor
+
+	-- Soft dark scrim in MENU mode so foreground menu buttons pop over the live race
+	local menuDim = Instance.new("Frame")
+	menuDim.Name = "MenuDim"
+	menuDim.Size = UDim2.fromScale(1, 1)
+	menuDim.BackgroundColor3 = Color3.fromRGB(8, 10, 18)
+	menuDim.BackgroundTransparency = 0.56
+	menuDim.BorderSizePixel = 0
+	menuDim.Visible = false
+	menuDim.ZIndex = 35
+	menuDim.Parent = stage
+
+	-- Full-screen fade curtain (menu attract race transitions)
+	local fadeCurtain = Instance.new("Frame")
+	fadeCurtain.Name = "FadeCurtain"
+	fadeCurtain.Size = UDim2.fromScale(1, 1)
+	fadeCurtain.BackgroundColor3 = Color3.fromRGB(8, 9, 14)
+	fadeCurtain.BackgroundTransparency = 1
+	fadeCurtain.BorderSizePixel = 0
+	fadeCurtain.Visible = false
+	fadeCurtain.ZIndex = 50
+	fadeCurtain.Parent = stage
+
+	-----------------------------------------------------------------
 	-- 2. 2D PIXEL SIDE-SCROLLING RACE STRIP VIEW
 	-----------------------------------------------------------------
 	local raceView = Instance.new("Frame")
@@ -445,8 +657,9 @@ function PixelWorld2D.Create(playerGui: PlayerGui)
 	end
 	local smokeCursor = 1
 	local smokeSpawnAccum = 0
+	local playerSmokeTint: Color3? = nil
 
-	local function spawnSmoke(screenX: number, screenY: number, speedPxSec: number, isGarage: boolean)
+	local function spawnSmoke(screenX: number, screenY: number, speedPxSec: number, isGarage: boolean, usePlayerTint: boolean?)
 		local p = smokePool[smokeCursor]
 		smokeCursor = (smokeCursor % #smokePool) + 1
 		p.Active = true
@@ -460,8 +673,17 @@ function PixelWorld2D.Create(playerGui: PlayerGui)
 		p.Frame.Parent = if isGarage then garageView else particleLayer
 		p.Frame.ZIndex = if isGarage then 18 else 22
 		p.Frame.Visible = true
-		local shadeVal = math.random(218, 248)
-		p.Frame.BackgroundColor3 = Color3.fromRGB(shadeVal, shadeVal + 2, math.min(255, shadeVal + 6))
+		if usePlayerTint and playerSmokeTint then
+			local j = math.random(-14, 14)
+			p.Frame.BackgroundColor3 = Color3.fromRGB(
+				math.clamp(math.floor(playerSmokeTint.R * 255 + j), 0, 255),
+				math.clamp(math.floor(playerSmokeTint.G * 255 + j), 0, 255),
+				math.clamp(math.floor(playerSmokeTint.B * 255 + j), 0, 255)
+			)
+		else
+			local shadeVal = math.random(218, 248)
+			p.Frame.BackgroundColor3 = Color3.fromRGB(shadeVal, shadeVal + 2, math.min(255, shadeVal + 6))
+		end
 	end
 
 	type SparkParticle = {
@@ -1169,10 +1391,52 @@ function PixelWorld2D.Create(playerGui: PlayerGui)
 		return skySpec ~= nil and skySpec.Night == true
 	end
 
-	function api.SetMode(newMode: "GARAGE" | "RACE")
+	-- Which showcase slot hosts the player car for the current mode (nil = race lane)
+	local function getShowcaseSlot(m: WorldMode): Frame?
+		if m == "GARAGE" then
+			return garageCarSlot
+		elseif m == "SHOP" then
+			return shopCarSlot
+		end
+		return nil
+	end
+
+	local function isRaceView(m: WorldMode): boolean
+		return m == "RACE" or m == "MENU"
+	end
+
+	function api.GetMode(): WorldMode
+		return currentMode
+	end
+
+	function api.SetFade(alpha: number)
+		local a = math.clamp(alpha, 0, 1)
+		fadeCurtain.Visible = a > 0.001
+		fadeCurtain.BackgroundTransparency = 1 - a
+	end
+
+	function api.SetPlayerSmokeColor(code: string?)
+		if not code or code == "default" then
+			playerSmokeTint = nil
+			return
+		end
+		local sc = GameConfig.FindSmokeColorByCode(code)
+		if sc and sc.RGB then
+			playerSmokeTint = rgb(sc.RGB, Color3.fromRGB(232, 236, 246))
+		else
+			playerSmokeTint = nil
+		end
+	end
+
+	function api.SetMode(newMode: WorldMode)
 		currentMode = newMode
 		garageView.Visible = (newMode == "GARAGE")
-		raceView.Visible = (newMode == "RACE")
+		shopView.Visible = (newMode == "SHOP")
+		raceView.Visible = isRaceView(newMode)
+		menuDim.Visible = (newMode == "MENU")
+		if newMode ~= "MENU" then
+			api.SetFade(0)
+		end
 
 		-- Clear lingering particles on mode transition
 		for _, p in ipairs(smokePool) do
@@ -1189,12 +1453,14 @@ function PixelWorld2D.Create(playerGui: PlayerGui)
 
 		-- Reparent player sprite into active showcase layer
 		if playerSprite then
-			if newMode == "GARAGE" then
-				playerSprite.Root.Parent = garageCarSlot
+			local slotFrame = getShowcaseSlot(newMode)
+			if slotFrame then
+				playerSprite.Root.Parent = slotFrame
 				playerSprite.Root.AnchorPoint = Vector2.new(0.5, 0.5)
 				playerSprite.Root.Position = UDim2.fromScale(0.5, 0.5)
 				playerSprite.Root.Size = UDim2.fromScale(1, 1)
 				playerSprite.Root.ZIndex = 12
+				playerSprite.Root.Visible = true
 			else
 				playerSprite.Root.Parent = playerCarLayer
 				playerSprite.Root.AnchorPoint = Vector2.new(0.5, 1)
@@ -1208,10 +1474,11 @@ function PixelWorld2D.Create(playerGui: PlayerGui)
 			playerSprite:Destroy()
 			playerSprite = nil
 		end
-		config.NightMode = (currentMode == "RACE") and api.IsNightBiome()
-		local parentLayer: Instance = if currentMode == "GARAGE" then garageCarSlot else playerCarLayer
+		config.NightMode = isRaceView(currentMode) and api.IsNightBiome()
+		local slotFrame = getShowcaseSlot(currentMode)
+		local parentLayer: Instance = slotFrame or playerCarLayer
 		local spr = PixelCar2D.Build(config, parentLayer)
-		if currentMode == "GARAGE" then
+		if slotFrame then
 			spr.Root.AnchorPoint = Vector2.new(0.5, 0.5)
 			spr.Root.Position = UDim2.fromScale(0.5, 0.5)
 			spr.Root.Size = UDim2.fromScale(1, 1)
@@ -1299,33 +1566,61 @@ function PixelWorld2D.Create(playerGui: PlayerGui)
 	-----------------------------------------------------------------
 	-- 6. PER-FRAME RENDER: GARAGE & DYNO BAY
 	-----------------------------------------------------------------
-	function api.RenderGarage(state: GarageRenderState)
+	-- Shared responsive showcase framing (Garage bay + Car Shop turntable)
+	local function computeShowcaseFrame(panelOpen: boolean): (number, number, number)
 		local layoutSt = InputResponsive.GetState()
 		local vp = layoutSt.ViewportSize
+		if layoutSt.IsPortrait then
+			return math.clamp(vp.X * 0.88, 260, 480), 0.50, if panelOpen then 0.32 else 0.56
+		elseif layoutSt.IsCompact and panelOpen then
+			return math.clamp(vp.X * 0.44, 240, 440), 0.25, 0.62
+		elseif panelOpen then
+			return math.clamp(vp.X * 0.46, 360, 560), 0.30, 0.63
+		end
+		return math.clamp(math.min(vp.X * 0.54, vp.Y * 0.92), 320, 620), 0.50, 0.63
+	end
+
+	-----------------------------------------------------------------
+	-- 6B. PER-FRAME RENDER: CAR SHOP SHOWROOM
+	-----------------------------------------------------------------
+	local shopClock = 0
+	function api.RenderShop(state: ShopRenderState)
+		shopClock += state.Dt
+		local carW, centerX, centerY = computeShowcaseFrame(state.PanelOpen)
+		local carH = math.floor(carW * (34 / 80))
+		shopBayAnchor.Size = UDim2.fromOffset(math.floor(carW), carH)
+		shopBayAnchor.Position = UDim2.fromScale(centerX, centerY)
+
+		-- Slowly rotating turntable stripes
+		local phase = (shopClock * 0.18) % 1
+		for idx, stFrame in ipairs(turntableStripes) do
+			stFrame.Position = UDim2.fromScale(((idx - 1) / 6 + phase) % 1, 0.18)
+		end
+
+		-- Gentle spotlight sweep
+		for _, sl in ipairs(spotlights) do
+			local sway = math.sin(shopClock * 0.7 + sl.Phase) * 0.05
+			sl.Root.Position = UDim2.fromScale(sl.BaseX + sway, 0.05)
+		end
+
+		-- Neon flicker + register blink
+		local flick = (math.floor(shopClock * 9) % 37 == 0)
+		neonTitle.TextTransparency = if flick then 0.55 else 0
+		neonStroke.Transparency = if flick then 0.5 else 0
+		neonSub.TextTransparency = if (math.floor(shopClock * 2) % 2 == 0) then 0 else 0.15
+		registerScreen.BackgroundTransparency = if (math.floor(shopClock * 1.6) % 2 == 0) then 0 else 0.35
+
+		if playerSprite then
+			playerSprite:SetPose(state.PitchDeg, 0, state.BobPx)
+			playerSprite:SetEffects(0, false, false, false, false)
+		end
+	end
+
+	function api.RenderGarage(state: GarageRenderState)
 		local dt = state.Dt
 
 		-- Compute responsive showcase size & screen framing for the 2D Pixel Car
-		local carW: number
-		local centerX: number
-		local centerY: number
-
-		if layoutSt.IsPortrait then
-			carW = math.clamp(vp.X * 0.88, 260, 480)
-			centerX = 0.50
-			centerY = if state.PanelOpen then 0.32 else 0.56
-		elseif layoutSt.IsCompact and state.PanelOpen then
-			carW = math.clamp(vp.X * 0.44, 240, 440)
-			centerX = 0.25
-			centerY = 0.62
-		elseif state.PanelOpen then
-			carW = math.clamp(vp.X * 0.46, 360, 560)
-			centerX = 0.30
-			centerY = 0.63
-		else
-			carW = math.clamp(math.min(vp.X * 0.54, vp.Y * 0.92), 320, 620)
-			centerX = 0.50
-			centerY = 0.63
-		end
+		local carW, centerX, centerY = computeShowcaseFrame(state.PanelOpen)
 
 		local carH = math.floor(carW * (34 / 80))
 		garageBayAnchor.Size = UDim2.fromOffset(math.floor(carW), carH)
@@ -1517,7 +1812,8 @@ function PixelWorld2D.Create(playerGui: PlayerGui)
 						pLeft + carW * playerSprite.RearTireAnchorX,
 						pTop + carH * playerSprite.RearTireAnchorY,
 						pSpeedPx,
-						false
+						false,
+						true
 					)
 					spawned = true
 				end
@@ -1586,6 +1882,268 @@ function PixelWorld2D.Create(playerGui: PlayerGui)
 		end
 
 		stepParticles(dt)
+	end
+
+	-----------------------------------------------------------------
+	-- 8. MENU ATTRACT MODE (Two Random Cars Racing on Random Biomes)
+	-----------------------------------------------------------------
+	local attractState = {
+		Active = false,
+		Timer = 0,
+		Duration = 9.4,
+		TargetDist = 1320,
+		LastTrackId = "",
+		CamX = 0,
+		P1Dist = 0,
+		P1Speed = 0,
+		P1Wheel = 0,
+		P2Dist = 0,
+		P2Speed = 0,
+		P2Wheel = 0,
+		P1Accel = 36,
+		P2Accel = 34,
+		P1TopSpeed = 235,
+		P2TopSpeed = 242,
+		P1NosStart = 3.2,
+		P2NosStart = 4.6,
+		NextShift1 = 1.8,
+		NextShift2 = 2.0,
+		Backfire1 = 0,
+	}
+
+	local function buildRandomAttractCar(excludeCarId: string?): PixelCar2D.CarVisualConfig
+		local cars = GameConfig.CARS
+		local pick = cars[math.random(1, #cars)]
+		if excludeCarId and #cars > 1 then
+			for _ = 1, 6 do
+				if pick.Id ~= excludeCarId then
+					break
+				end
+				pick = cars[math.random(1, #cars)]
+			end
+		end
+		local night = api.IsNightBiome()
+		local turbos = { "None", "Intercooler", "Intercooler", "Blower" }
+		local tires = { "Street", "Sport", "Slick", "ProSlick" }
+
+		local sig = pick.DefaultCosmetics or pick.BossCosmetics
+		if type(sig) == "table" then
+			return {
+				CarId = pick.Id,
+				Paint = sig.Paint or pick.DefaultColor,
+				RimColor = sig.RimColor or { 212, 218, 226 },
+				Spoiler = sig.Spoiler or "gt_wing",
+				RideHeight = if type(sig.RideHeight) == "number" then sig.RideHeight else -0.22,
+				Livery = sig.Livery or "none",
+				UnderglowEnabled = if sig.UnderglowEnabled ~= nil then sig.UnderglowEnabled else night,
+				UnderglowColor = sig.UnderglowColor or { 45, 225, 255 },
+				TireLettering = sig.TireLettering or "none",
+				TurboVisual = "Intercooler",
+				TireVisual = "Sport",
+				ExhaustFlameScale = 1.45,
+				NightMode = night,
+			}
+		end
+
+		local paint = GameConfig.PAINTS[math.random(1, #GameConfig.PAINTS)]
+		local rim = GameConfig.RIM_COLORS[math.random(1, #GameConfig.RIM_COLORS)]
+		local spoiler = GameConfig.SPOILERS[math.random(1, #GameConfig.SPOILERS)]
+		local livery = GameConfig.LIVERIES[math.random(1, #GameConfig.LIVERIES)]
+		local glow = GameConfig.UNDERGLOW_COLORS[math.random(1, #GameConfig.UNDERGLOW_COLORS)]
+		local lettering = GameConfig.TIRE_LETTERING[math.random(1, #GameConfig.TIRE_LETTERING)]
+
+		return {
+			CarId = pick.Id,
+			Paint = paint.RGB,
+			RimColor = rim.RGB,
+			Spoiler = spoiler.Id,
+			RideHeight = -0.15 - math.random() * 0.25,
+			Livery = if math.random() < 0.55 then livery.Code else "none",
+			UnderglowEnabled = night or (math.random() < 0.35),
+			UnderglowColor = glow.RGB,
+			TireLettering = lettering.Code,
+			TurboVisual = turbos[math.random(1, #turbos)],
+			TireVisual = tires[math.random(1, #tires)],
+			ExhaustFlameScale = 1.2 + math.random() * 0.5,
+			NightMode = night,
+		}
+	end
+
+	local function spawnNextAttractHeat()
+		-- Pick a random biome track (avoiding immediate repeat)
+		local tracks = GameConfig.TRACKS
+		local track = tracks[math.random(1, #tracks)]
+		if #tracks > 1 then
+			for _ = 1, 5 do
+				if track.Id ~= attractState.LastTrackId then
+					break
+				end
+				track = tracks[math.random(1, #tracks)]
+			end
+		end
+		attractState.LastTrackId = track.Id
+		api.LoadTrack(track.Id)
+
+		-- Spawn two distinct random cars
+		local cfg1 = buildRandomAttractCar(nil)
+		local cfg2 = buildRandomAttractCar(cfg1.CarId)
+		api.SetPlayerCar(cfg1)
+		api.SetAICar(cfg2)
+		api.SetTreeState(0, false, false)
+
+		-- Scripted close drag race parameters (cars trade the lead!)
+		attractState.Timer = 0
+		attractState.CamX = 0
+		attractState.P1Dist = 0
+		attractState.P1Speed = 0
+		attractState.P1Wheel = 0
+		attractState.P2Dist = 0
+		attractState.P2Speed = 0
+		attractState.P2Wheel = 0
+		local p1LaunchFav = (math.random() < 0.5)
+		attractState.P1Accel = if p1LaunchFav then (42 + math.random() * 6) else (36 + math.random() * 5)
+		attractState.P2Accel = if p1LaunchFav then (36 + math.random() * 5) else (42 + math.random() * 6)
+		attractState.P1TopSpeed = if p1LaunchFav then (228 + math.random() * 18) else (246 + math.random() * 18)
+		attractState.P2TopSpeed = if p1LaunchFav then (246 + math.random() * 18) else (228 + math.random() * 18)
+		attractState.P1NosStart = 3.0 + math.random() * 1.8
+		attractState.P2NosStart = 3.4 + math.random() * 1.8
+		attractState.NextShift1 = 1.65
+		attractState.NextShift2 = 1.85
+		attractState.Backfire1 = 0
+	end
+
+	function api.StartMenuAttract()
+		attractState.Active = true
+		api.SetMode("MENU")
+		spawnNextAttractHeat()
+		api.SetFade(0.85)
+	end
+
+	function api.StopMenuAttract()
+		attractState.Active = false
+		api.SetFade(0)
+	end
+
+	-- Steps the background menu attract race and returns average speed (ft/sec) for ambient audio.
+	function api.StepMenuAttract(dt: number): number
+		if not attractState.Active or currentMode ~= "MENU" then
+			return 0
+		end
+		attractState.Timer += dt
+		local t = attractState.Timer
+
+		-- Quick staging countdown (0 .. 0.9s), green launch at 0.9s
+		local launchT = 0.90
+		local fadeOutStart = attractState.Duration - 0.75
+
+		if t < 0.45 then
+			api.SetFade(math.clamp(1 - (t / 0.45), 0, 1))
+		elseif t >= fadeOutStart then
+			local f = math.clamp((t - fadeOutStart) / 0.70, 0, 1)
+			api.SetFade(f)
+		else
+			api.SetFade(0)
+		end
+
+		if t >= attractState.Duration then
+			spawnNextAttractHeat()
+			return 0
+		end
+
+		local p1Nos = false
+		local p2Nos = false
+		local p1Spin = 0.0
+		local p2Spin = 0.0
+		local p1Pitch = 0.0
+		local p2Pitch = 0.0
+		local p1Brake = false
+		local p2Brake = false
+
+		if t < launchT then
+			local stage = math.floor((t / launchT) * 3)
+			api.SetTreeState(stage, false, false)
+			p1Brake = true
+			p2Brake = true
+			p1Pitch = math.sin(os.clock() * 44) * 0.4
+			p2Pitch = math.sin(os.clock() * 40 + 1.2) * 0.4
+		else
+			api.SetTreeState(3, true, false)
+			local rt = t - launchT
+			local finished1 = attractState.P1Dist >= attractState.TargetDist
+			local finished2 = attractState.P2Dist >= attractState.TargetDist
+
+			p1Nos = (not finished1) and (rt >= attractState.P1NosStart and rt <= attractState.P1NosStart + 1.75)
+			p2Nos = (not finished2) and (rt >= attractState.P2NosStart and rt <= attractState.P2NosStart + 1.75)
+
+			if not finished1 then
+				local boost1 = if p1Nos then 1.38 else 1.0
+				local targetSpd1 = attractState.P1TopSpeed * (if p1Nos then 1.14 else 1.0)
+				local drag1 = math.clamp(1 - (attractState.P1Speed / targetSpd1) * 0.65, 0.25, 1.0)
+				attractState.P1Speed = math.min(targetSpd1, attractState.P1Speed + attractState.P1Accel * boost1 * drag1 * dt)
+				p1Spin = math.clamp(0.85 - rt * 0.55, 0, 0.85)
+				p1Pitch = math.clamp(1.4 + p1Spin * 3.4 + (if p1Nos then 2.4 else 0), 0, 6.2)
+				if rt >= attractState.NextShift1 then
+					attractState.NextShift1 += 1.35 + math.random() * 0.35
+					attractState.Backfire1 = 0.22
+				end
+			else
+				attractState.P1Speed = math.max(0, attractState.P1Speed - 85 * dt)
+				p1Brake = attractState.P1Speed > 12
+				p1Pitch = if p1Brake then -1.4 else 0
+			end
+
+			if not finished2 then
+				local boost2 = if p2Nos then 1.38 else 1.0
+				local targetSpd2 = attractState.P2TopSpeed * (if p2Nos then 1.14 else 1.0)
+				local drag2 = math.clamp(1 - (attractState.P2Speed / targetSpd2) * 0.65, 0.25, 1.0)
+				attractState.P2Speed = math.min(targetSpd2, attractState.P2Speed + attractState.P2Accel * boost2 * drag2 * dt)
+				p2Spin = math.clamp(0.82 - rt * 0.55, 0, 0.82)
+				p2Pitch = math.clamp(1.3 + p2Spin * 3.2 + (if p2Nos then 2.4 else 0), 0, 6.0)
+			else
+				attractState.P2Speed = math.max(0, attractState.P2Speed - 85 * dt)
+				p2Brake = attractState.P2Speed > 12
+				p2Pitch = if p2Brake then -1.4 else 0
+			end
+
+			attractState.P1Dist += attractState.P1Speed * dt
+			attractState.P2Dist += attractState.P2Speed * dt
+			attractState.P1Wheel += (attractState.P1Speed / 1.5 + p1Spin * 20) * dt
+			attractState.P2Wheel += (attractState.P2Speed / 1.5 + p2Spin * 20) * dt
+		end
+
+		if attractState.Backfire1 > 0 then
+			attractState.Backfire1 = math.max(0, attractState.Backfire1 - dt)
+		end
+
+		-- Smoothly track the midpoint of both cars so both stay framed cleanly in the menu!
+		local midDist = (attractState.P1Dist + attractState.P2Dist) * 0.5
+		local leadX = midDist + math.clamp(attractState.P1Speed * 0.04, 0, 9.0)
+		attractState.CamX += (leadX - attractState.CamX) * math.min(1, dt * 8)
+
+		api.RenderRace({
+			CamWorldX = attractState.CamX,
+			TargetDistFt = attractState.TargetDist,
+			PlayerDistFt = attractState.P1Dist,
+			PlayerSpeedFtSec = attractState.P1Speed,
+			PlayerPitchDeg = p1Pitch,
+			PlayerWheelAngle = attractState.P1Wheel,
+			PlayerWheelspin = p1Spin,
+			PlayerBackfire = attractState.Backfire1 > 0,
+			PlayerNosActive = p1Nos,
+			PlayerBraking = p1Brake,
+			AIDistFt = attractState.P2Dist,
+			AISpeedFtSec = attractState.P2Speed,
+			AIPitchDeg = p2Pitch,
+			AIWheelAngle = attractState.P2Wheel,
+			AIWheelspin = p2Spin,
+			AINosActive = p2Nos,
+			AIBraking = p2Brake,
+			ShakeX = 0,
+			ShakeY = 0,
+			Dt = dt,
+		})
+
+		return (attractState.P1Speed + attractState.P2Speed) * 0.5
 	end
 
 	-- Initialize default biome immediately

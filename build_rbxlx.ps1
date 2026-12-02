@@ -211,8 +211,22 @@ $remoteDefinitions = @(
     @{ Name = "StartTournament";    Class = "RemoteFunction" },
     @{ Name = "GetTournamentState"; Class = "RemoteFunction" },
     @{ Name = "AbandonTournament";  Class = "RemoteFunction" },
-    @{ Name = "StartStoryEvent";    Class = "RemoteFunction" },
-    @{ Name = "GetStorySeriesState"; Class = "RemoteFunction" }
+    @{ Name = "StartStoryEvent";          Class = "RemoteFunction" },
+    @{ Name = "GetStorySeriesState";      Class = "RemoteFunction" },
+    @{ Name = "GetLiveOpsState";          Class = "RemoteFunction" },
+    @{ Name = "ClaimOnboarding";          Class = "RemoteFunction" },
+    @{ Name = "ClaimDailyStreak";         Class = "RemoteFunction" },
+    @{ Name = "ClaimPlaytimeGift";        Class = "RemoteFunction" },
+    @{ Name = "ClaimContract";            Class = "RemoteFunction" },
+    @{ Name = "RedeemCode";               Class = "RemoteFunction" },
+    @{ Name = "ClaimGroupReward";         Class = "RemoteFunction" },
+    @{ Name = "ClaimSeasonTier";          Class = "RemoteFunction" },
+    @{ Name = "OpenCrate";                Class = "RemoteFunction" },
+    @{ Name = "RequestStudioTestPurchase"; Class = "RemoteFunction" },
+    @{ Name = "GetLeaderboards";          Class = "RemoteFunction" },
+    @{ Name = "StartTestDrive";           Class = "RemoteFunction" },
+    @{ Name = "ServerAnnouncement";       Class = "RemoteEvent" },
+    @{ Name = "ProfileUpdated";           Class = "RemoteEvent" }
 )
 $remotesXml = ($remoteDefinitions | ForEach-Object { New-RemoteXml $_.Class $_.Name }) -join "`n"
 
