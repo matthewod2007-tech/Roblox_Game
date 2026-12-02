@@ -1048,14 +1048,15 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 				prizeLbl.TextSize = 12
 				prizeLbl.Parent = card
 
-				local canAfford = (currentProfile.Cash or 0) >= t.EntryFee
+				local isAdmin = currentProfile.IsAdmin == true
+				local canAfford = isAdmin or ((currentProfile.Cash or 0) >= t.EntryFee)
 				local enterBtn = Instance.new("TextButton")
 				enterBtn.AnchorPoint = Vector2.new(1, 0.5)
 				enterBtn.Size = UDim2.new(0.29, 0, 0, 50)
 				enterBtn.Position = UDim2.new(1, -8, 0.5, 0)
 				enterBtn.BackgroundColor3 = if canAfford then Color3.fromRGB(235, 155, 35) else Color3.fromRGB(64, 68, 80)
 				enterBtn.Font = Enum.Font.GothamBlack
-				enterBtn.Text = "ENTER\n" .. formatMoney(t.EntryFee)
+				enterBtn.Text = if isAdmin then "ENTER\nFREE" else ("ENTER\n" .. formatMoney(t.EntryFee))
 				enterBtn.TextColor3 = if canAfford then Color3.fromRGB(18, 20, 28) else Color3.fromRGB(165, 170, 185)
 				enterBtn.TextSize = 11
 				enterBtn.Parent = card
@@ -1544,15 +1545,23 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 				actBtn.Text = "OWNED ✓\nIN GARAGE"
 				actBtn.TextColor3 = Color3.fromRGB(205, 228, 255)
 			else
-				local canAfford = (currentProfile.Cash or 0) >= item.Price
-				actBtn.BackgroundColor3 = if canAfford then Color3.fromRGB(235, 155, 35) else Color3.fromRGB(65, 68, 78)
-				actBtn.Text = "BUY\n" .. formatMoney(item.Price)
-				actBtn.TextColor3 = if canAfford then Color3.fromRGB(18, 20, 26) else Color3.fromRGB(165, 170, 180)
+				local isAdmin = currentProfile.IsAdmin == true
+				local canAfford = isAdmin or ((currentProfile.Cash or 0) >= item.Price)
+				actBtn.BackgroundColor3 = if isAdmin
+					then Color3.fromRGB(40, 172, 96)
+					elseif canAfford then Color3.fromRGB(235, 155, 35)
+					else Color3.fromRGB(65, 68, 78)
+				actBtn.Text = if isAdmin then "FREE\n(ADMIN)" else ("BUY\n" .. formatMoney(item.Price))
+				actBtn.TextColor3 = if isAdmin
+					then Color3.fromRGB(255, 255, 255)
+					elseif canAfford then Color3.fromRGB(18, 20, 26)
+					else Color3.fromRGB(165, 170, 180)
 			end
 
 			actBtn.Activated:Connect(function()
 				if not owned then
-					if (currentProfile.Cash or 0) < item.Price and callbacks.OnShortOnCash then
+					local isAdmin = currentProfile.IsAdmin == true
+					if not isAdmin and (currentProfile.Cash or 0) < item.Price and callbacks.OnShortOnCash then
 						callbacks.OnShortOnCash(item.Name, item.Price)
 					else
 						callbacks.OnBuyUpgrade(selectedPartCategory, item.Id, targetCar.Id)
@@ -2032,7 +2041,7 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 		end)
 
 		local sellVal = estimateClientSellValue(cCar.Id)
-		local canSell = (#ownedList > 1) and (not cCar.BossExclusive)
+		local canSell = (#ownedList > 1) and (not cCar.BossExclusive) and (not cCar.AdminExclusive) and (not cCar.SpecialSource)
 		local isConfirming = (confirmSellCarId == cCar.Id)
 		local sellBtn = Instance.new("TextButton")
 		sellBtn.Size = UDim2.new(0.46, 0, 0, 34)
@@ -2042,8 +2051,10 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 			elseif isConfirming then Color3.fromRGB(220, 48, 58)
 			else Color3.fromRGB(135, 58, 68)
 		sellBtn.Font = Enum.Font.GothamBlack
-		sellBtn.Text = if cCar.BossExclusive
-			then "BOSS TROPHY"
+		sellBtn.Text = if cCar.AdminExclusive
+			then "ADMIN EXCLUSIVE"
+			elseif cCar.BossExclusive then "BOSS TROPHY"
+			elseif cCar.SpecialSource then "SPECIAL TROPHY"
 			elseif not canSell then "CANNOT SELL LAST"
 			elseif isConfirming then ("CONFIRM SELL +" .. formatMoney(sellVal))
 			else ("SELL +" .. formatMoney(sellVal))
@@ -2164,8 +2175,12 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 			end)
 		end
 
-		-- DEALERSHIP CATALOG CARDS (24 Cars!)
+		-- DEALERSHIP CATALOG CARDS
+		local isAdminUser = currentProfile.IsAdmin == true
 		for _, car in ipairs(GameConfig.CARS) do
+			if car.AdminExclusive and not isAdminUser then
+				continue
+			end
 			if selectedClassFilter ~= "ALL" and car.Class ~= selectedClassFilter then
 				continue
 			end
@@ -2245,6 +2260,10 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 				btn.BackgroundColor3 = Color3.fromRGB(60, 115, 215)
 				btn.Text = "SELECT"
 				btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+			elseif isAdminUser then
+				btn.BackgroundColor3 = Color3.fromRGB(40, 172, 96)
+				btn.Text = "FREE\n(ADMIN)"
+				btn.TextColor3 = Color3.fromRGB(255, 255, 255)
 			elseif car.BossExclusive then
 				btn.BackgroundColor3 = Color3.fromRGB(98, 48, 125)
 				btn.Text = "PINK-SLIP\nSTORY BOSS"
@@ -2264,7 +2283,7 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 				if selected then
 					return
 				end
-				if not owned and car.SpecialSource then
+				if not isAdminUser and not owned and car.SpecialSource then
 					if callbacks.OnOpenLiveOps then
 						if car.SpecialSource == "STARTER_PACK" then
 							callbacks.OnOpenLiveOps("STORE", "FEATURED")
@@ -2276,7 +2295,7 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 					end
 					return
 				end
-				if not owned and not car.BossExclusive and (currentProfile.Cash or 0) < car.Price then
+				if not isAdminUser and not owned and not car.BossExclusive and (currentProfile.Cash or 0) < car.Price then
 					if callbacks.OnShortOnCash then
 						callbacks.OnShortOnCash(car.Name, car.Price)
 						return

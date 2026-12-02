@@ -21,6 +21,7 @@ export type MainMenuCallbacks = {
 	OnOpenShop: () -> (),
 	OnOpenStory: () -> (),
 	OnOpenRaceNow: () -> (),
+	OnOpenPvP: (() -> ())?,
 	OnBackToMain: () -> (),
 	OnOpenLiveOps: ((modal: string, subTab: string?) -> ())?,
 }
@@ -634,10 +635,10 @@ function MainMenuUI.Create(playerGui: PlayerGui, callbacks: MainMenuCallbacks)
 		playStack,
 		"PvpBtn",
 		"PVP",
-		"ONLINE HEAD-TO-HEAD & WAGERS",
-		Color3.fromRGB(48, 72, 124),
-		Color3.fromRGB(108, 138, 200),
-		"COMING SOON"
+		"QUICK PLAY  •  FRIENDS  •  WAGERS",
+		Color3.fromRGB(40, 116, 222),
+		Color3.fromRGB(108, 186, 255),
+		"ONLINE LIVE"
 	)
 	pvpBtn.LayoutOrder = 3
 	pvpBtn.Size = UDim2.new(1, 0, 0, 68)
@@ -712,9 +713,13 @@ function MainMenuUI.Create(playerGui: PlayerGui, callbacks: MainMenuCallbacks)
 		callbacks.OnOpenRaceNow()
 	end)
 	pvpBtn.Activated:Connect(function()
-		SoundController.PlayMenuClick(true)
-		InputResponsive.PulseHaptic(0.15, 0.08, 0.08)
-		showToast("Online PvP & Wagers are COMING SOON!", false)
+		SoundController.PlayMenuClick(false)
+		InputResponsive.PulseHaptic(0.10, 0.18, 0.05)
+		if callbacks.OnOpenPvP then
+			callbacks.OnOpenPvP()
+		else
+			showToast("Online PvP is loading...", false)
+		end
 	end)
 	backBtn.Activated:Connect(function()
 		SoundController.PlayMenuClick(true)

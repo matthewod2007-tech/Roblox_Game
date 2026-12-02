@@ -195,6 +195,13 @@ local STYLE_SPECS: { [string]: StyleSpec } = {
 		HoodSlantX = 59, SpoilerX = 18.2, SpoilerY = 18, BlowerX = 53,
 		PhysicsWheelRadius = 1.52,
 	},
+	Porsche911 = {
+		LeftX = 15.5, RightX = 65, DeckY = 18.5, BottomY = 26,
+		RearAxleX = 25, FrontAxleX = 55, WheelR = 5.2,
+		CabLeftX = 23, CabRightX = 50, RoofY = 11.8,
+		HoodSlantX = 57, SpoilerX = 18, SpoilerY = 18.5, BlowerX = 28,
+		PhysicsWheelRadius = 1.52,
+	},
 }
 
 ---------------------------------------------------------------------
@@ -208,7 +215,9 @@ local function buildPixelWheel(
 	letterColor: Color3?,
 	isThickSlick: boolean,
 	name: string,
-	caliperSide: number? -- -1 (rear-facing caliper on front wheel) | +1 (front-facing caliper on rear wheel) | nil
+	caliperSide: number?, -- -1 (rear-facing caliper on front wheel) | +1 (front-facing caliper on rear wheel) | nil
+	caliperColor: Color3?,
+	hubColor: Color3?
 ): { Frame }
 	local diam = radiusPx * 2
 	local wheelContainer = Instance.new("Frame")
@@ -294,10 +303,12 @@ local function buildPixelWheel(
 		caliperLayer.Size = UDim2.fromScale(1, 1)
 		caliperLayer.ZIndex = 14
 		caliperLayer.Parent = wheelContainer
-		-- Steel rotor disc sheen + vivid red performance brake caliper
+		-- Steel rotor disc sheen + vivid performance brake caliper (Red on Euro_GT, PCCB Yellow on Porsche911!)
+		local calMain = caliperColor or Color3.fromRGB(224, 28, 36)
+		local calHi = shade(calMain, 48)
 		wRect(caliperLayer, rimScale * 0.70, 0.74, 0.74, Color3.fromRGB(54, 60, 72), 1)
-		wRect(caliperLayer, rimScale * 0.48, 0.34, 0.76, Color3.fromRGB(224, 28, 36), 2, caliperSide * 0.17, -0.02)
-		wRect(caliperLayer, rimScale * 0.34, 0.18, 0.46, Color3.fromRGB(255, 86, 86), 3, caliperSide * 0.18, -0.04)
+		wRect(caliperLayer, rimScale * 0.48, 0.34, 0.76, calMain, 2, caliperSide * 0.17, -0.02)
+		wRect(caliperLayer, rimScale * 0.34, 0.18, 0.46, calHi, 3, caliperSide * 0.18, -0.04)
 	end
 
 	-- Rotating spokes & center lug hub (in front of brake caliper!)
@@ -329,9 +340,10 @@ local function buildPixelWheel(
 		wRect(spokeSpinner, rimScale * 0.56, 0.22, 0.22, rimColor, 21, -0.14, 0.14)
 	end
 
-	-- Center lug hub cap (with motorsport blue-white roundel accent on Euro_GT!)
+	-- Center lug hub cap (custom accent on Euro_GT / Porsche911!)
+	local capCol = hubColor or (if caliperSide ~= nil then Color3.fromRGB(48, 132, 232) else CHROME_HI)
 	wRect(spokeSpinner, rimScale * 0.34, 1.0, 1.0, OUTLINE_COL, 22)
-	wRect(spokeSpinner, rimScale * 0.20, 1.0, 1.0, if caliperSide ~= nil then Color3.fromRGB(48, 132, 232) else CHROME_HI, 23)
+	wRect(spokeSpinner, rimScale * 0.20, 1.0, 1.0, capCol, 23)
 
 	return { spinner, spokeSpinner }
 end
@@ -455,6 +467,32 @@ function PixelCar2D.Build(config: CarVisualConfig, parent: Instance): CarSprite2
 			addBodyBlock(bodyPivot, cabR - 2 - s * 0.7, deckY - 1 - s, 1.8, 1.2, DARK_TRIM, 6)
 			pxFrame(bodyPivot, cabR - 1.6 - s * 0.7, deckY - 1 - s, 1.0, 1.0, GLASS_GLARE, 7)
 		end
+	elseif style == "Porsche911" then
+		-- Iconic 911 teardrop sloping fastback roof curve + grey-tinted curved greenhouse!
+		-- Smooth multi-step rear fastback slope descending into rear engine deck
+		addBodyBlock(bodyPivot, cabL - 3.5, deckY - 1.6, cabR - cabL + 4.5, 2.2, roofCol, 4)
+		addBodyBlock(bodyPivot, cabL + 1.0, roofY + 3.2, cabR - cabL - 3.2, 3.6, roofCol, 4)
+		addBodyBlock(bodyPivot, cabL + 5.5, roofY + 1.4, cabR - cabL - 10.5, 3.4, roofCol, 4)
+		addBodyBlock(bodyPivot, cabL + 10.0, roofY, 12.0, 2.6, roofCol, 4)
+		pxFrame(bodyPivot, cabL + 10.8, roofY, 10.4, 0.9, roofHi, 5)
+		pxFrame(bodyPivot, cabL + 6.2, roofY + 1.4, 5.0, 0.8, roofHi, 5)
+
+		-- Curved Porsche 911 side window silhouette (tapered teardrop rear quarter glass + side door window + raked windshield)
+		local pGlassDark = Color3.fromRGB(56, 62, 74)
+		local pGlassMid = Color3.fromRGB(108, 114, 126)
+		local pGlassHi = Color3.fromRGB(168, 174, 188)
+		pxFrame(bodyPivot, cabL + 3.8, roofY + 4.0, 18.6, 2.6, pGlassDark, 6)
+		pxFrame(bodyPivot, cabL + 7.2, roofY + 2.2, 13.8, 4.2, pGlassDark, 6)
+		pxFrame(bodyPivot, cabL + 10.4, roofY + 1.3, 9.6, 4.8, pGlassMid, 6)
+		pxFrame(bodyPivot, cabL + 5.2, roofY + 4.2, 15.8, 2.0, pGlassMid, 6)
+		-- Raked front windshield strip
+		pxFrame(bodyPivot, cabR - 4.8, roofY + 1.4, 2.2, 1.4, pGlassHi, 7)
+		pxFrame(bodyPivot, cabR - 3.4, roofY + 2.8, 2.6, 1.6, pGlassHi, 7)
+		pxFrame(bodyPivot, cabR - 2.0, roofY + 4.2, 2.6, 1.8, pGlassMid, 7)
+		-- Diagonal glass highlight reflection & crisp B-pillar divider
+		pxFrame(bodyPivot, cabL + 12.2, roofY + 1.8, 4.2, 0.9, pGlassHi, 7)
+		pxFrame(bodyPivot, cabL + 11.4, roofY + 3.0, 1.5, 3.6, OUTLINE_COL, 7, 0, "BPillar911")
+		pxFrame(bodyPivot, cabR - 5.2, roofY + 1.6, 1.4, 4.8, OUTLINE_COL, 7, 0, "APillar911")
 	else
 		-- Stepped pixel-art fastback / roofline silhouette
 		local topInsetL = if style == "Hatch" or style == "Wagon" or style == "Truck" then 1 else 4
@@ -556,6 +594,38 @@ function PixelCar2D.Build(config: CarVisualConfig, parent: Instance): CarSprite2
 		addBodyBlock(bodyPivot, L - 1.2, botY - 1.8, 2.0, 1.8, CARBON_DARK, 6)
 		-- Subtle amber corner indicator beside front headlight
 		pxFrame(bodyPivot, R - 3.0, deckY + 1.7, 1.0, 1.4, Color3.fromRGB(235, 148, 36), 8)
+	elseif style == "Porsche911" then
+		-- Speed Yellow Widebody 911 GT2 RS signature aero & styling details!
+		-- Sculpted widebody front & rear fender arches
+		for _, fx in ipairs({ spec.RearAxleX, spec.FrontAxleX }) do
+			addBodyBlock(bodyPivot, fx - 6.6, deckY + 1.1, 13.2, 4.4, paintMid, 5)
+			pxFrame(bodyPivot, fx - 5.8, deckY + 1.2, 11.6, 1.0, paintHi, 6)
+			pxFrame(bodyPivot, fx - 6.2, deckY + 0.6, 12.4, 0.6, paintLo, 6)
+		end
+		-- Signature angled black carbon rear brake/intercooler air intake duct ahead of rear wheel!
+		addBodyBlock(bodyPivot, spec.RearAxleX + 5.6, deckY + 3.1, 3.2, 3.8, CARBON_DARK, 8)
+		pxFrame(bodyPivot, spec.RearAxleX + 6.4, deckY + 4.4, 3.0, 2.6, CARBON_DARK, 8)
+		pxFrame(bodyPivot, spec.RearAxleX + 6.2, deckY + 3.5, 1.6, 2.8, OUTLINE_COL, 9)
+		-- Wide painted lower side skirt with crisp shadow bevel
+		pxFrame(bodyPivot, spec.RearAxleX + 6.0, botY - 1.7, (spec.FrontAxleX - spec.RearAxleX) - 12.0, 1.4, paintMid, 7)
+		pxFrame(bodyPivot, spec.RearAxleX + 6.0, botY - 0.8, (spec.FrontAxleX - spec.RearAxleX) - 12.0, 0.8, paintLo, 8)
+		-- Rear bumper side air vent cutout behind rear wheel + low black carbon diffuser valance
+		pxFrame(bodyPivot, L + 1.6, deckY + 3.8, 3.4, 1.9, OUTLINE_COL, 8)
+		pxFrame(bodyPivot, L + 2.0, deckY + 4.1, 2.6, 1.2, CARBON_DARK, 9)
+		addBodyBlock(bodyPivot, L - 0.8, botY - 1.5, 5.2, 1.6, CARBON_DARK, 7)
+		-- Low sloping widebody front bumper nose with silver/white LED DRL bar, black intake, dive canard & carbon chin splitter!
+		addBodyBlock(bodyPivot, R - 4.2, deckY + 2.4, 5.4, lowerH - 2.4, paintMid, 5)
+		pxFrame(bodyPivot, R - 3.6, deckY + 2.4, 4.4, 0.9, paintHi, 6)
+		-- Silver/white horizontal LED DRL light bar
+		pxFrame(bodyPivot, R - 2.6, deckY + 3.5, 3.2, 1.1, Color3.fromRGB(224, 232, 244), 8)
+		pxFrame(bodyPivot, R - 1.4, deckY + 3.5, 0.5, 1.1, DARK_TRIM, 9)
+		-- Lower black carbon front bumper intake & side dive-plane canard
+		pxFrame(bodyPivot, R - 1.4, deckY + 4.9, 2.4, 1.8, OUTLINE_COL, 8)
+		pxFrame(bodyPivot, R - 4.4, deckY + 3.9, 1.0, 2.4, OUTLINE_COL, 8)
+		pxFrame(bodyPivot, R - 3.6, deckY + 5.1, 2.2, 1.0, OUTLINE_COL, 8)
+		-- Extended black carbon front chin splitter lip
+		addBodyBlock(bodyPivot, R - 4.0, botY - 1.1, 6.8, 1.2, CARBON_DARK, 8)
+		pxFrame(bodyPivot, R - 3.6, botY - 1.1, 6.0, 0.45, CARBON_LIGHT, 9)
 	end
 
 	-----------------------------------------------------------------
@@ -723,9 +793,16 @@ function PixelCar2D.Build(config: CarVisualConfig, parent: Instance): CarSprite2
 	addBodyBlock(bodyPivot, cabR - 2, deckY - 1.5, 2.2, 1.5, paintLo, 8)
 
 	-- Headlight lens + Night headlight beam cone
-	local headX = if style == "ProMod" then (R + 1.5) else (R - 2.2)
-	pxFrame(bodyPivot, headX, deckY + 1.5, 2.4, 2.0, Color3.fromRGB(255, 252, 220), 8, 0, "Headlight")
-	pxFrame(bodyPivot, headX + 0.5, deckY + 2.0, 1.5, 1.0, Color3.fromRGB(255, 255, 245), 9)
+	local headX = if style == "ProMod" then (R + 1.5) elseif style == "Porsche911" then (R - 5.2) else (R - 2.2)
+	if style == "Porsche911" then
+		-- Iconic Porsche 911 raised tilted oval headlight bulge perched above the sloping hood!
+		addBodyBlock(bodyPivot, R - 5.4, deckY - 0.8, 3.0, 2.6, OUTLINE_COL, 8)
+		pxFrame(bodyPivot, R - 4.8, deckY - 0.4, 2.0, 2.0, Color3.fromRGB(165, 174, 192), 9, 0, "Headlight")
+		pxFrame(bodyPivot, R - 4.2, deckY - 0.1, 1.2, 1.2, Color3.fromRGB(246, 250, 255), 10)
+	else
+		pxFrame(bodyPivot, headX, deckY + 1.5, 2.4, 2.0, Color3.fromRGB(255, 252, 220), 8, 0, "Headlight")
+		pxFrame(bodyPivot, headX + 0.5, deckY + 2.0, 1.5, 1.0, Color3.fromRGB(255, 255, 245), 9)
+	end
 
 	-- Stepped pixel headlight beam extending forward (+X)
 	local headBeam1 = pxFrame(bodyPivot, headX + 2.4, deckY + 1.2, 8, 3.2, Color3.fromRGB(255, 248, 200), 3, 0.88, "HeadBeam1")
@@ -774,6 +851,17 @@ function PixelCar2D.Build(config: CarVisualConfig, parent: Instance): CarSprite2
 			addBodyBlock(bodyPivot, sx - 3.6, sy - 4.8, 6.4, 1.4, CARBON_DARK, 8)
 			addBodyBlock(bodyPivot, sx - 4.2, sy - 5.6, 2.4, 2.8, DARK_TRIM, 9)
 			pxFrame(bodyPivot, sx - 4.0, sy - 5.4, 2.0, 0.7, CARBON_LIGHT, 10)
+		elseif style == "Porsche911" then
+			-- Signature 911 GT2 RS body-colored sculpted whale-tail deck pedestal + black carbon elevated GT wing!
+			addBodyBlock(bodyPivot, sx - 1.4, sy - 2.4, 5.4, 2.6, paintMid, 7) -- Whale-tail lower ramp
+			addBodyBlock(bodyPivot, sx - 2.4, sy - 4.6, 4.4, 2.8, paintMid, 8) -- Sculpted upright side pedestal
+			pxFrame(bodyPivot, sx - 2.2, sy - 4.5, 3.8, 0.8, paintHi, 9)
+			pxFrame(bodyPivot, sx - 1.4, sy - 2.6, 3.2, 0.9, paintLo, 9)
+			-- Black carbon top GT wing blade & angled dark endplate
+			addBodyBlock(bodyPivot, sx - 4.8, sy - 6.6, 8.6, 1.5, CARBON_DARK, 9)
+			pxFrame(bodyPivot, sx - 4.4, sy - 6.6, 7.8, 0.5, CARBON_LIGHT, 10)
+			addBodyBlock(bodyPivot, sx - 5.2, sy - 7.2, 3.0, 2.4, OUTLINE_COL, 10)
+			pxFrame(bodyPivot, sx - 4.8, sy - 6.8, 2.2, 0.9, CARBON_LIGHT, 11)
 		else
 			addBodyBlock(bodyPivot, sx, sy - 4.4, 1.2, 4.4, DARK_TRIM, 7) -- Strut
 			addBodyBlock(bodyPivot, sx - 4.2, sy - 5.6, 7.2, 1.5, DARK_TRIM, 8) -- Carbon wing blade
@@ -807,7 +895,9 @@ function PixelCar2D.Build(config: CarVisualConfig, parent: Instance): CarSprite2
 	pxFrame(bodyPivot, spec.RearAxleX - rearR - 1.0, botY - rearR * 0.95, rearR * 2 + 2.0, rearR * 1.15, OUTLINE_COL, 10, 0, "RearArch")
 	pxFrame(bodyPivot, spec.FrontAxleX - frontR - 0.9, botY - frontR * 0.95, frontR * 2 + 1.8, frontR * 1.15, OUTLINE_COL, 10, 0, "FrontArch")
 
-	local hasCalipers = (style == "Euro_GT")
+	local hasCalipers = (style == "Euro_GT" or style == "Porsche911")
+	local customCaliperCol = if style == "Porsche911" then Color3.fromRGB(246, 206, 36) else nil
+	local customHubCol = if style == "Porsche911" then Color3.fromRGB(246, 206, 36) else nil
 	local rearSpinners = buildPixelWheel(
 		root,
 		spec.RearAxleX,
@@ -816,7 +906,9 @@ function PixelCar2D.Build(config: CarVisualConfig, parent: Instance): CarSprite2
 		letterCol,
 		(tireVisual == "Slick" or tireVisual == "ProSlick" or style == "ProMod"),
 		"WheelRear",
-		if hasCalipers then 1 else nil
+		if hasCalipers then 1 else nil,
+		customCaliperCol,
+		customHubCol
 	)
 	local frontSpinners = buildPixelWheel(
 		root,
@@ -826,7 +918,9 @@ function PixelCar2D.Build(config: CarVisualConfig, parent: Instance): CarSprite2
 		letterCol,
 		false,
 		"WheelFront",
-		if hasCalipers then -1 else nil
+		if hasCalipers then -1 else nil,
+		customCaliperCol,
+		customHubCol
 	)
 
 	-----------------------------------------------------------------

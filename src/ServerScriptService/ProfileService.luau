@@ -334,8 +334,47 @@ function ProfileService.LoadProfile(player: Player): any
 		profile.Retention.FirstJoinUnix = os.time()
 	end
 
+	-- Apply live Admin Account privileges (computed server-side from UserId/Group; never trusted from DataStore!)
+	local isAdmin = GameConfig.ADMIN.IsAdmin(player)
+	profile.IsAdmin = isAdmin
+	if isAdmin then
+		-- Unlock all tracks, gamepasses, Season Pass Premium & grant the Admin-Only 911!
+		for _, trk in ipairs(GameConfig.TRACKS) do
+			profile.Story.UnlockedTracks[trk.Id] = true
+		end
+		profile.Monetization.OwnedPasses.DoubleCash = true
+		profile.Monetization.OwnedPasses.VIPClub = true
+		profile.Monetization.OwnedPasses.CustomFlex = true
+		profile.Season.PremiumUnlocked = true
+	else
+		-- Safety guard: strip any AdminExclusive car if a non-admin somehow holds it
+		for carId in pairs(profile.GarageSlots) do
+			local cDef = GameConfig.FindCarById(carId)
+			if cDef and cDef.AdminExclusive then
+				profile.GarageSlots[carId] = nil
+				profile.OwnedCars[carId] = nil
+			end
+		end
+		if not profile.GarageSlots[profile.SelectedCar] then
+			if not profile.GarageSlots.civic_92 then
+				profile.GarageSlots.civic_92 = GameConfig.CreateDefaultCarSlot("civic_92", "ducktail")
+				profile.OwnedCars.civic_92 = true
+			end
+			profile.SelectedCar = next(profile.GarageSlots) or "civic_92"
+		end
+	end
+
 	playerProfiles[player.UserId] = profile
 	dirtyProfiles[player.UserId] = false
+
+	if isAdmin then
+		-- Grant Admin-Only 911 GT2 RS automatically on join (auto-select on first unlock!)
+		local adminCarId = GameConfig.ADMIN.ADMIN_CAR_ID
+		if adminCarId and not profile.GarageSlots[adminCarId] then
+			ProfileService.GrantCar(player, adminCarId, true)
+		end
+	end
+
 	ProfileService.UpdateLeaderstats(player, profile)
 	return profile
 end
@@ -410,6 +449,7 @@ function ProfileService.SaveProfile(player: Player): boolean
 
 	activeSaves[userId] = true
 	local snapshot = deepCopy(profile)
+	snapshot.IsAdmin = nil -- Transient live flag; never persist admin flag into DataStore
 	snapshot._LastSavedAt = os.time()
 
 	local ok, err = pcall(function()

@@ -257,7 +257,8 @@ end
 -- STUDIO-ONLY TEST PURCHASE SIMULATION (Never active in live games!)
 ---------------------------------------------------------------------
 function MonetizationService.ProcessStudioTestPurchase(player: Player, kind: any, key: any): any
-	if not (RunService:IsStudio() and MonetizationData.ALLOW_STUDIO_TEST_PURCHASES) then
+	local isAdmin = GameConfig.ADMIN.IsAdmin(player)
+	if not isAdmin and not (RunService:IsStudio() and MonetizationData.ALLOW_STUDIO_TEST_PURCHASES) then
 		return { Success = false, Message = "Studio test purchases are disabled in live servers." }
 	end
 	if type(kind) ~= "string" or type(key) ~= "string" then
@@ -309,11 +310,14 @@ end
 ---------------------------------------------------------------------
 function MonetizationService.OpenCrate(player: Player): any
 	local profile = ProfileService.GetProfile(player)
-	if (profile.Monetization.CrateKeys or 0) < 1 then
+	local isAdmin = GameConfig.ADMIN.IsAdmin(player)
+	if not isAdmin and (profile.Monetization.CrateKeys or 0) < 1 then
 		return { Success = false, Message = "No Crate Keys! Win Tournaments, Contracts, or grab keys in the Store." }
 	end
 
-	profile.Monetization.CrateKeys -= 1
+	if not isAdmin then
+		profile.Monetization.CrateKeys -= 1
+	end
 	profile.Monetization.CratesOpened = (profile.Monetization.CratesOpened or 0) + 1
 
 	local totalWeight = 0

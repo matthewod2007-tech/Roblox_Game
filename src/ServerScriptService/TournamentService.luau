@@ -127,11 +127,13 @@ function TournamentService.StartTournament(player: Player, tournamentId: any)
 	end
 
 	local profile = ProfileService.GetProfile(player)
-	if profile.Cash < tourney.EntryFee then
-		return { Success = false, Message = string.format("Need $%d entry fee!", tourney.EntryFee) }
+	local isAdmin = GameConfig.ADMIN.IsAdmin(player)
+	local entryFee = if isAdmin then 0 else tourney.EntryFee
+	if profile.Cash < entryFee then
+		return { Success = false, Message = string.format("Need $%d entry fee!", entryFee) }
 	end
 
-	profile.Cash -= tourney.EntryFee
+	profile.Cash -= entryFee
 	ProfileService.MarkDirty(player)
 	ProfileService.UpdateLeaderstats(player, profile)
 	ProfileService.SaveProfile(player)

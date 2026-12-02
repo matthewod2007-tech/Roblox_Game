@@ -15,12 +15,14 @@ local LeaderboardService = {}
 local etStore: OrderedDataStore? = nil
 local mphStore: OrderedDataStore? = nil
 local winsStore: OrderedDataStore? = nil
+local pvpEloStore: OrderedDataStore? = nil
 
 do
 	pcall(function()
 		etStore = DataStoreService:GetOrderedDataStore("PDR_BestQuarterET_v1")
 		mphStore = DataStoreService:GetOrderedDataStore("PDR_BestTrapMPH_v1")
 		winsStore = DataStoreService:GetOrderedDataStore("PDR_CareerWins_v1")
+		pvpEloStore = DataStoreService:GetOrderedDataStore("PDR_PvpELO_v1")
 	end)
 end
 
@@ -28,6 +30,7 @@ end
 local localET: { [number]: { Name: string, Value: number } } = {}
 local localMPH: { [number]: { Name: string, Value: number } } = {}
 local localWins: { [number]: { Name: string, Value: number } } = {}
+local localPvpELO: { [number]: { Name: string, Value: number } } = {}
 
 local nameCache: { [number]: string } = {}
 local lastFetchUnix = 0
@@ -131,6 +134,21 @@ function LeaderboardService.SubmitRun(player: Player, bestQuarterET: number, bes
 	end
 end
 
+function LeaderboardService.SubmitPvpElo(player: Player, elo: number)
+	local uid = player.UserId
+	local dName = if player.DisplayName ~= "" then player.DisplayName else player.Name
+	nameCache[uid] = dName
+	local safeElo = math.max(100, math.floor(elo or 1000))
+	localPvpELO[uid] = { Name = dName, Value = safeElo }
+	if pvpEloStore then
+		task.spawn(function()
+			pcall(function()
+				pvpEloStore:SetAsync(tostring(uid), safeElo)
+			end)
+		end)
+	end
+end
+
 local function fetchStoreRows(store: OrderedDataStore?, ascending: boolean, fallbackMap: { [number]: { Name: string, Value: number } }): { any }
 	local rows = {}
 	local fetched = false
@@ -189,6 +207,7 @@ function LeaderboardService.GetBoards(player: Player): any
 			QuarterET = fetchStoreRows(etStore, true, localET),
 			TrapMPH = fetchStoreRows(mphStore, false, localMPH),
 			Wins = fetchStoreRows(winsStore, false, localWins),
+			PvpELO = fetchStoreRows(pvpEloStore, false, localPvpELO),
 			UpdatedAt = now,
 		}
 		lastFetchUnix = now

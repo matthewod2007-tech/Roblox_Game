@@ -3,10 +3,10 @@
 ## Data Modules (DataCatalog)
 
 ### CarsData.luau
-- **Total Cars**: 34 (includes 5 Pink-Slip Boss Cars)
+- **Total Cars**: 35 (includes 5 Pink-Slip Boss Cars + 1 Admin-Only `porsche_911_admin`)
 - **Classes**: D → X (8 tiers: D, C, B, A, S, S+, SS, X)
 - **Drivetrains**: FWD, RWD, AWD
-- **Body Styles**: 9 (`Hatch`, `Coupe`, `Muscle`, `Supercar`, `Wagon`, `Truck`, `Roadster`, `JDM_Widebody`, `ProMod`, `Euro_GT`)
+- **Body Styles**: 11 (`Hatch`, `Coupe`, `Muscle`, `Supercar`, `Wagon`, `Truck`, `Roadster`, `JDM_Widebody`, `ProMod`, `Euro_GT`, `Porsche911`)
 - **Iconic Cars**: 
   - `eclipse_gsx_99` — Fast & Furious livery
   - `skyline_r34_2f` — 2F2F R34
@@ -59,11 +59,11 @@
 - `SellCar` — 60% car + 50% parts refund (with boss trophy guard)
 - **Boss Exclusive Lock Guard** — Pink-Slip cars cannot be sold
 
-### PlayerService.luau (new in Phase 5) - Planned for MVP
-- Quick Match & Direct Challenge with escrowed cash wagers
-- ELO-based matchmaking
-- 20Hz telemetry relay
-- Server-synced Christmas tree
+### PvPService.luau — Real-Time Online PvP (Implemented)
+- **Quick Play Matchmaking**: Expanding Car Rating & ELO windows, wager-tier matching, track/distance preference resolution, plus Solo/Studio Practice Rival fallback
+- **Roblox Friend List**: In-Server Friends (instant Challenge), Other-Server Friends (`TeleportToPlaceInstance` Join Server), Online Roblox Friends (`SocialService:PromptGameInvite`), and Offline roster
+- **Direct & Friend Challenges**: 30s expiration, global incoming challenge banner, atomic escrowed cash wagers (refunded on early cancel/draw)
+- **Synced Race & 20Hz Telemetry**: `workspace:GetServerTimeNow()` synchronized Burnout & Christmas Tree, validated 20Hz opponent telemetry relay with 60fps client interpolation, anti-cheat ET validation, K=32 ELO with hourly pair cap, and rage-quit forfeit protection
 
 ### TournamentService.luau — 8-Car Bracket
 - 3-round knockout (QF → SF → Finals)

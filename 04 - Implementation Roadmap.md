@@ -35,29 +35,30 @@ pie
 ## Phase 5 — Real-Time Multiplayer PvP, Ghosts & Global Leaderboards
 
 ### Step 5.1 — Core PvP Infrastructure
-- [x] `LeaderboardService.luau` — OrderedDataStore setup
-- [x] ELO rating system
-- [ ] PvP Remote functions
-- [ ] Quick Match matchmaking
-- [ ] Direct Challenge w/ escrowed cash
+- [x] `LeaderboardService.luau` — OrderedDataStore setup (incl. `PDR_PvpELO_v1`)
+- [x] ELO rating system (`PvPData.luau` + `PvPService.luau`)
+- [x] PvP Remote functions & events (11 remotes synced across `build_rbxlx.ps1` & `default.project.json`)
+- [x] Quick Play matchmaking (expanding Rating & ELO windows + Solo/Studio Practice Rival fallback)
+- [x] Friend List & Direct Challenges w/ escrowed cash wagers (`PvPUI.luau` + `PvPService.luau`)
 
 ### Step 5.2 — Race Sync & Ghosts
-- [ ] 20Hz client telemetry relay
-- [ ] Server-authoritative position validation
+- [x] 20Hz client telemetry relay & 60fps smooth client interpolation
+- [x] Server-synced Burnout/Christmas Tree & anti-cheat ET validation
 - [ ] Ghost replay serialization
 - [ ] Community ghost playback
 
 ### Step 5.3 — Lobby & Spectate
+- [x] Server Lobby & Friend List UI (`PvPUI.luau`) + Global Incoming Challenge Banner
+- [x] Leaderboard PvP ELO UI tab (`LiveOpsUI.luau`)
 - [ ] PvP Tournament lobby server
 - [ ] Spectate mode (join existing races)
-- [ ] Leaderboard UI tab
 - [ ] Ghosts UI tab
 
 ### Step 5.4 — Polish & Monetization
-- [ ] Bet amounts (wager system)
+- [x] Bet amounts (escrowed cash wager presets `$0`–`$50,000`)
+- [x] Anti-cheat telemetry clamping & ET/wall-clock validation
 - [ ] PvP Crate reward pool
-- [ ] Anti-cheat telemetry checks
-- [ ] Phase 5 testing
+- [ ] Live multiplayer stress testing
 
 ---
 

@@ -1054,6 +1054,7 @@ function RaceHUD.Create(playerGui: PlayerGui, callbacks: RaceHUDCallbacks)
 
 	function hud.ShowResults(res: {
 		Won: boolean,
+		IsDraw: boolean?,
 		FalseStart: boolean,
 		TrackName: string?,
 		OpponentName: string,
@@ -1076,7 +1077,10 @@ function RaceHUD.Create(playerGui: PlayerGui, callbacks: RaceHUDCallbacks)
 		clearGasHold()
 		clearNosHold()
 		resultsBackdrop.Visible = true
-		if res.FalseStart then
+		if res.IsDraw then
+			resultBanner.Text = "DRAW!"
+			resultBanner.TextColor3 = Color3.fromRGB(255, 218, 78)
+		elseif res.FalseStart then
 			resultBanner.Text = "FALSE START!"
 			resultBanner.TextColor3 = Color3.fromRGB(255, 70, 80)
 		elseif res.Won then
@@ -1103,13 +1107,21 @@ function RaceHUD.Create(playerGui: PlayerGui, callbacks: RaceHUDCallbacks)
 			recordBadge.Visible = false
 		end
 
+		local pEtStr = if res.FalseStart
+			then "RED LIGHT"
+			elseif res.PlayerET >= 90 then "DNF"
+			else string.format("%.3fs", res.PlayerET)
+		local oEtStr = if res.OpponentET >= 90
+			then "DNF / FOUL"
+			else string.format("%.3fs", res.OpponentET)
+
 		local lines = {
 			string.format("TRACK:          %s", res.TrackName or "Alpine Frost Highway"),
 			string.format("DISTANCE:       %s", res.DistanceName),
 			string.format("OPPONENT:       %s", res.OpponentName),
 			"--------------------------------------",
-			string.format("YOUR ET:        %.3fs  |  R/T: %.3fs", res.PlayerET, res.ReactionTime),
-			string.format("OPPONENT ET:    %.3fs  |  60FT: %.3fs", res.OpponentET, res.SixtyFt),
+			string.format("YOUR ET:        %s  |  R/T: %.3fs", pEtStr, res.ReactionTime),
+			string.format("OPPONENT ET:    %s  |  60FT: %.3fs", oEtStr, res.SixtyFt),
 			string.format("TRAP SPEED:     %.1f MPH", res.TrapMPH),
 			string.format("PERFECT SHIFTS: %d (+$%d)", res.PerfectShifts, res.ShiftBonus),
 		}

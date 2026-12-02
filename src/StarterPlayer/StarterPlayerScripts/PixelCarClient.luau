@@ -31,6 +31,7 @@ local MainMenuUI = require(script.Parent:WaitForChild("MainMenuUI"))
 local TopBarUI = require(script.Parent:WaitForChild("TopBarUI"))
 local DialogueUI = require(script.Parent:WaitForChild("DialogueUI"))
 local LiveOpsUI = require(script.Parent:WaitForChild("LiveOpsUI"))
+local PvPUI = require(script.Parent:WaitForChild("PvPUI"))
 local SoundController = require(script.Parent:WaitForChild("SoundController"))
 
 ---------------------------------------------------------------------
@@ -97,6 +98,17 @@ local OpenCrate = Remotes:WaitForChild("OpenCrate") :: RemoteFunction
 local RequestStudioTestPurchase = Remotes:WaitForChild("RequestStudioTestPurchase") :: RemoteFunction
 local GetLeaderboards = Remotes:WaitForChild("GetLeaderboards") :: RemoteFunction
 local StartTestDrive = Remotes:WaitForChild("StartTestDrive") :: RemoteFunction
+local PvPGetLobbyState = Remotes:WaitForChild("PvPGetLobbyState") :: RemoteFunction
+local PvPJoinQueue = Remotes:WaitForChild("PvPJoinQueue") :: RemoteFunction
+local PvPLeaveQueue = Remotes:WaitForChild("PvPLeaveQueue") :: RemoteFunction
+local PvPSendChallenge = Remotes:WaitForChild("PvPSendChallenge") :: RemoteFunction
+local PvPRespondChallenge = Remotes:WaitForChild("PvPRespondChallenge") :: RemoteFunction
+local PvPCancelChallenge = Remotes:WaitForChild("PvPCancelChallenge") :: RemoteFunction
+local PvPJoinFriendServer = Remotes:WaitForChild("PvPJoinFriendServer") :: RemoteFunction
+local PvPStartPracticeMatch = Remotes:WaitForChild("PvPStartPracticeMatch") :: RemoteFunction
+local PvPClientAction = Remotes:WaitForChild("PvPClientAction") :: RemoteEvent
+local PvPStateEvent = Remotes:WaitForChild("PvPStateEvent") :: RemoteEvent
+local PvPTelemetry = Remotes:WaitForChild("PvPTelemetry") :: RemoteEvent
 local ServerAnnouncement = Remotes:WaitForChild("ServerAnnouncement") :: RemoteEvent
 local ProfileUpdated = Remotes:WaitForChild("ProfileUpdated") :: RemoteEvent
 
@@ -106,7 +118,7 @@ local ProfileUpdated = Remotes:WaitForChild("ProfileUpdated") :: RemoteEvent
 local BURNOUT_X = -17
 local BURNOUT_MAX_TIME = 5.5
 
-type AppScreen = "MAIN_MENU" | "PLAY_MENU" | "STORY" | "RACEHUB" | "GARAGE" | "SHOP"
+type AppScreen = "MAIN_MENU" | "PLAY_MENU" | "STORY" | "RACEHUB" | "PVP" | "GARAGE" | "SHOP"
 
 local screen: AppScreen = "MAIN_MENU"
 local raceLaunchScreen: AppScreen = "RACEHUB"
@@ -142,7 +154,7 @@ local camShake = 0.0
 
 -- Race runtime state
 local raceSession = {
-	RaceMode = "STANDARD" :: "STANDARD" | "QUICK_RACE" | "TOURNAMENT" | "STORY" | "TEST_DRIVE",
+	RaceMode = "STANDARD" :: "STANDARD" | "QUICK_RACE" | "TOURNAMENT" | "STORY" | "TEST_DRIVE" | "PVP",
 	TestDriveCarId = nil :: string?,
 	StoryEvent = nil :: any,
 	StorySeries = nil :: any,
@@ -189,6 +201,37 @@ local mainMenuUi: any = nil
 local topBarUi: any = nil
 local dialogueUi: any = nil
 local liveOpsUi: any = nil
+local pvpUi: any = nil
+
+-- Active Online PvP Match Runtime State
+local pvpMatch = {
+	Active = false,
+	MatchId = "",
+	Mode = "QUICK_PLAY",
+	IsPracticeBot = false,
+	Wager = 0,
+	OpponentUserId = 0,
+	OpponentName = "",
+	OpponentELO = 1000,
+	OpponentRankName = "",
+	BurnoutEndTime = 0,
+	TreeStartTime = 0,
+	GreenTime = 0,
+	LocalStagedSent = false,
+	LocalFinishSent = false,
+	RemoteTargetDist = BURNOUT_X,
+	RemoteSpeed = 0,
+	RemotePitch = 0,
+	RemoteSpin = 0,
+	RemoteNos = false,
+	RemoteBackfire = false,
+	RemoteBraking = true,
+	LastTelemetrySent = 0,
+	LastPacketAt = 0,
+}
+
+local lastPvPResult: any = nil
+local inPvPQueue = false
 
 ---------------------------------------------------------------------
 -- CAR SPAWNING / VISUAL REFRESH (PURE 2D PIXEL SPRITES)
@@ -310,6 +353,10 @@ local function enterScreen(target: AppScreen, initialTab: string?)
 	InputResponsive.StopHaptics()
 
 	raceHud.SetVisible(false)
+	if pvpUi then
+		pvpUi.SetVisible(target == "PVP", if target == "PVP" then (initialTab :: any) else nil)
+		pvpUi.SetBannerAllowed(true)
+	end
 	if liveOpsUi then
 		liveOpsUi.SetHudVisible(target == "MAIN_MENU" or target == "GARAGE" or target == "SHOP")
 	end
@@ -319,7 +366,7 @@ local function enterScreen(target: AppScreen, initialTab: string?)
 		topBarUi.Reveal()
 	end
 
-	if target == "MAIN_MENU" or target == "PLAY_MENU" or target == "STORY" or target == "RACEHUB" then
+	if target == "MAIN_MENU" or target == "PLAY_MENU" or target == "STORY" or target == "RACEHUB" or target == "PVP" then
 		mode = "MENU"
 		if world2D.GetMode() ~= "MENU" then
 			world2D.StartMenuAttract()
@@ -330,6 +377,9 @@ local function enterScreen(target: AppScreen, initialTab: string?)
 		elseif target == "PLAY_MENU" then
 			garageUi.SetVisible(false)
 			mainMenuUi.SetView("PLAY")
+		elseif target == "PVP" then
+			garageUi.SetVisible(false)
+			mainMenuUi.SetView("HIDDEN")
 		else
 			mainMenuUi.SetView("HIDDEN")
 			garageUi.ShowScene(target :: any, initialTab)
@@ -394,19 +444,37 @@ local function stageFromBurnout()
 	world2D.SetTreeState(0, false, false)
 
 	local bonusPct = math.floor((sim.LaunchGripBonus - 1) * 100 + 0.5)
-	local st = InputResponsive.GetState()
-	local gasHint = if st.InputMode == "Touch" then "HOLD GAS" else ("HOLD [" .. InputResponsive.GetGlyph("GAS", st) .. "]")
-	local shiftHint = if st.InputMode == "Touch" then "TAP SHIFT+" else ("TAP [" .. InputResponsive.GetGlyph("SHIFT_UP", st) .. "]")
-	if raceSession.IsAuto then
-		raceHud.ShowCallout(
-			string.format("STAGED (+%d%% GRIP) — %s, AUTO LAUNCH ON GREEN!", bonusPct, gasHint),
-			Color3.fromRGB(255, 230, 105)
-		)
+	if raceSession.RaceMode == "PVP" and pvpMatch.Active then
+		if not pvpMatch.LocalStagedSent then
+			pvpMatch.LocalStagedSent = true
+			PvPClientAction:FireServer("STAGE_READY", { MatchId = pvpMatch.MatchId })
+		end
+		if pvpMatch.TreeStartTime <= 0 then
+			raceHud.ShowCallout(
+				string.format("STAGED (+%d%% GRIP) — WAITING FOR OPPONENT TO STAGE...", bonusPct),
+				Color3.fromRGB(115, 220, 255)
+			)
+		else
+			raceHud.ShowCallout(
+				string.format("STAGED (+%d%% GRIP) — WATCH THE SYNCED TREE!", bonusPct),
+				Color3.fromRGB(255, 230, 105)
+			)
+		end
 	else
-		raceHud.ShowCallout(
-			string.format("STAGED (+%d%% GRIP) — %s, %s ON GREEN!", bonusPct, gasHint, shiftHint),
-			Color3.fromRGB(255, 230, 105)
-		)
+		local st = InputResponsive.GetState()
+		local gasHint = if st.InputMode == "Touch" then "HOLD GAS" else ("HOLD [" .. InputResponsive.GetGlyph("GAS", st) .. "]")
+		local shiftHint = if st.InputMode == "Touch" then "TAP SHIFT+" else ("TAP [" .. InputResponsive.GetGlyph("SHIFT_UP", st) .. "]")
+		if raceSession.IsAuto then
+			raceHud.ShowCallout(
+				string.format("STAGED (+%d%% GRIP) — %s, AUTO LAUNCH ON GREEN!", bonusPct, gasHint),
+				Color3.fromRGB(255, 230, 105)
+			)
+		else
+			raceHud.ShowCallout(
+				string.format("STAGED (+%d%% GRIP) — %s, %s ON GREEN!", bonusPct, gasHint, shiftHint),
+				Color3.fromRGB(255, 230, 105)
+			)
+		end
 	end
 
 	if playerSprite then
@@ -510,6 +578,18 @@ local function startRaceWithOpponent(
 	world2D.StopMenuAttract()
 	mainMenuUi.SetView("HIDDEN")
 	garageUi.SetVisible(false)
+	if inPvPQueue then
+		inPvPQueue = false
+		task.spawn(function()
+			pcall(function()
+				PvPLeaveQueue:InvokeServer()
+			end)
+		end)
+	end
+	if pvpUi then
+		pvpUi.SetVisible(false)
+		pvpUi.SetBannerAllowed(false)
+	end
 	if liveOpsUi then
 		liveOpsUi.SetHudVisible(false)
 		liveOpsUi.CloseModal()
@@ -573,6 +653,14 @@ local function startQuickRace(trackId: string, distanceName: string, isAuto: boo
 end
 
 local function startStoryEvent(eventId: string, isAuto: boolean, skipPreDialogue: boolean?)
+	if inPvPQueue then
+		inPvPQueue = false
+		task.spawn(function()
+			pcall(function()
+				PvPLeaveQueue:InvokeServer()
+			end)
+		end)
+	end
 	task.spawn(function()
 		local ok, res = pcall(function()
 			return StartStoryEvent:InvokeServer(eventId)
@@ -635,6 +723,165 @@ local function startTournamentHeat(isAuto: boolean)
 	startRaceWithOpponent(opp, activeTournament.TrackId, activeTournament.DistanceName, isAuto, "TOURNAMENT")
 end
 
+local function startPvPMatch(payload: any)
+	if type(payload) ~= "table" then
+		return
+	end
+	if payload.Profile then
+		profile = payload.Profile
+		syncProfileToUI()
+	end
+
+	local trackId = tostring(payload.TrackId or "pro_dragway")
+	loadTrackBiome(trackId)
+	local distName = tostring(payload.DistanceName or "1/4 Mile")
+	local distFt = tonumber(payload.TargetDistFt) or (GameConfig.TRACK.DISTANCES[distName] or 1320)
+	local oppData = payload.Opponent or {}
+	local isAuto = if pvpUi then pvpUi.GetTransmissionAuto() else false
+
+	stats = CarPhysics.ComputeStats(profile)
+
+	pvpMatch.Active = true
+	pvpMatch.MatchId = tostring(payload.MatchId or "")
+	pvpMatch.Mode = tostring(payload.Mode or "QUICK_PLAY")
+	pvpMatch.IsPracticeBot = payload.IsPracticeBot == true
+	pvpMatch.Wager = tonumber(payload.Wager) or 0
+	pvpMatch.OpponentUserId = tonumber(oppData.UserId) or 0
+	pvpMatch.OpponentName = tostring(oppData.DisplayName or "Online Rival")
+	pvpMatch.OpponentELO = tonumber(oppData.ELO) or 1000
+	pvpMatch.OpponentRankName = tostring(oppData.RankName or "RACER")
+	pvpMatch.BurnoutEndTime = tonumber(payload.BurnoutEndTime) or (workspace:GetServerTimeNow() + 6.0)
+	pvpMatch.TreeStartTime = 0
+	pvpMatch.GreenTime = 0
+	pvpMatch.LocalStagedSent = false
+	pvpMatch.LocalFinishSent = false
+	pvpMatch.RemoteTargetDist = BURNOUT_X
+	pvpMatch.RemoteSpeed = 0
+	pvpMatch.RemotePitch = 0
+	pvpMatch.RemoteSpin = 0
+	pvpMatch.RemoteNos = false
+	pvpMatch.RemoteBackfire = false
+	pvpMatch.RemoteBraking = true
+	pvpMatch.LastTelemetrySent = 0
+	pvpMatch.LastPacketAt = os.clock()
+
+	raceSession.RaceMode = "PVP"
+	raceSession.TestDriveCarId = nil
+	raceSession.StoryEvent = nil
+	raceSession.StorySeries = nil
+	raceSession.LastStoryCompleted = false
+	raceSession.Track = activeTrack
+	raceSession.Opponent = {
+		Id = "pvp_" .. tostring(pvpMatch.OpponentUserId),
+		Name = pvpMatch.OpponentName,
+	}
+	raceSession.AIPlan = if pvpMatch.IsPracticeBot then payload.BotPlan else nil
+	raceSession.DistanceName = distName
+	raceSession.TargetDistFt = distFt
+	raceSession.IsAuto = isAuto
+	raceSession.BurnoutTimer = 0
+	raceSession.BurnoutCarX = BURNOUT_X
+	raceSession.StageTimer = 0
+	raceSession.GreenTime = 0
+	raceSession.ElapsedTime = 0
+	raceSession.Launched = false
+	raceSession.ReactionTime = 0
+	raceSession.SixtyFtTime = 0
+	raceSession.TrapMPH = 0
+	raceSession.PerfectShifts = 0
+	raceSession.FalseStart = false
+	raceSession.PlayerFinishET = 0
+	raceSession.PlayerWheelAngle = 0
+	raceSession.AIWheelAngle = 0
+	raceSession.AIDistFt = if pvpMatch.IsPracticeBot then 0 else BURNOUT_X
+	raceSession.AISpeedFtSec = 0
+	raceSession.AINosActive = false
+	raceSession.AIWheelspin = 0
+	raceSession.BackfireTimer = 0
+	raceSession.PitchDeg = 0
+	raceSession.LastTreeStage = 0
+	raceSession.OpponentET = if payload.BotPlan then payload.BotPlan.FinishET else 99.999
+	raceSession.Sim = CarPhysics.CreateSimState(stats)
+
+	mode = "BURNOUT"
+	raceLaunchScreen = "PVP"
+	keyGas = false
+	uiGas = false
+	padGas = 0.0
+	keyNos = false
+	uiNos = false
+	padNosL2 = false
+	padNosBtn = false
+	GuiService.SelectedObject = nil
+
+	world2D.StopMenuAttract()
+	mainMenuUi.SetView("HIDDEN")
+	garageUi.SetVisible(false)
+	if pvpUi then
+		pvpUi.ClearChallengeBanner(nil)
+		pvpUi.SetVisible(false)
+		pvpUi.SetBannerAllowed(false)
+	end
+	if liveOpsUi then
+		liveOpsUi.SetHudVisible(false)
+		liveOpsUi.CloseModal()
+	end
+	if topBarUi then
+		topBarUi.SetVisible(false)
+	end
+	raceHud.SetVisible(true)
+
+	local tagPrefix = if pvpMatch.IsPracticeBot
+		then "PRACTICE PVP"
+		elseif pvpMatch.Mode == "FRIEND_CHALLENGE" then "FRIEND PVP"
+		else "ONLINE PVP"
+	local headerTag = tagPrefix .. " • " .. (activeTrack.ShortName or activeTrack.Name)
+	raceHud.ConfigureRace(distName, isAuto, stats.NosDuration > 0, headerTag)
+
+	if pvpMatch.Wager > 0 then
+		raceHud.SetObjective(
+			string.format("VS %s (%d ELO) • WAGER POT: $%d!", string.upper(pvpMatch.OpponentName), pvpMatch.OpponentELO, pvpMatch.Wager * 2),
+			Color3.fromRGB(108, 245, 162)
+		)
+	elseif pvpMatch.IsPracticeBot then
+		raceHud.SetObjective(
+			string.format("SOLO PRACTICE VS %s (NO ELO CHANGE)", string.upper(pvpMatch.OpponentName)),
+			Color3.fromRGB(145, 210, 255)
+		)
+	else
+		raceHud.SetObjective(
+			string.format("VS %s (%d ELO • CLASS %s)", string.upper(pvpMatch.OpponentName), pvpMatch.OpponentELO, tostring(oppData.ClassLetter or "?")),
+			Color3.fromRGB(115, 222, 255)
+		)
+	end
+
+	raceHud.SetBurnoutVisible(true)
+	local timeLeft = math.max(0, pvpMatch.BurnoutEndTime - workspace:GetServerTimeNow())
+	raceHud.UpdateBurnout(raceSession.Sim.TireTemp, timeLeft)
+	raceHud.ShowCallout(
+		string.format("MATCH FOUND! VS %s — HEAT TIRES & STAGE!", string.upper(pvpMatch.OpponentName)),
+		Color3.fromRGB(96, 220, 255)
+	)
+
+	world2D.SetMode("RACE")
+	world2D.SetTreeState(0, false, false)
+
+	rebuildPlayerCar(nil)
+	if playerSprite then
+		playerSprite:SetEffects(0, false, false, true, world2D.IsNightBiome())
+		playerSprite:SetPose(0, 0, 0)
+	end
+
+	-- Spawn the real opponent's custom 2D pixel car in the top lane!
+	local oppVis = oppData.Visual
+	if type(oppVis) == "table" then
+		aiSprite = world2D.SetAICar(oppVis)
+	end
+
+	camWorldX = BURNOUT_X
+	SoundController.PlayMenuClick(false)
+end
+
 local function finishRace(falseStart: boolean)
 	if mode == "FINISHED" then
 		return
@@ -655,6 +902,31 @@ local function finishRace(falseStart: boolean)
 	local playerET = if falseStart then 99.999 else raceSession.PlayerFinishET
 	if playerET <= 0 then
 		playerET = raceSession.ElapsedTime
+	end
+
+	-- Online PvP: report finish / false start to PvPService and await authoritative MATCH_RESULT
+	if raceSession.RaceMode == "PVP" and pvpMatch.Active then
+		if not pvpMatch.LocalFinishSent then
+			pvpMatch.LocalFinishSent = true
+			if falseStart then
+				raceHud.ShowCallout("FALSE START! WAITING FOR OFFICIAL RESULT...", Color3.fromRGB(255, 70, 80))
+				PvPClientAction:FireServer("FALSE_START", { MatchId = pvpMatch.MatchId })
+			else
+				raceHud.ShowCallout(
+					string.format("FINISH: %.3fs! WAITING FOR OPPONENT...", playerET),
+					Color3.fromRGB(85, 250, 145)
+				)
+				PvPClientAction:FireServer("FINISH", {
+					MatchId = pvpMatch.MatchId,
+					PlayerET = playerET,
+					ReactionTime = raceSession.ReactionTime,
+					SixtyFt = raceSession.SixtyFtTime,
+					TrapMPH = raceSession.TrapMPH,
+					PerfectShifts = raceSession.PerfectShifts,
+				})
+			end
+		end
+		return
 	end
 
 	raceHud.ShowCallout(
@@ -843,6 +1115,12 @@ local function doShiftUp()
 		return
 	end
 	if mode == "STAGING" then
+		-- In PvP, wait until the server-synced Christmas tree has actually started before penalizing a jump!
+		if raceSession.RaceMode == "PVP" and pvpMatch.Active then
+			if pvpMatch.TreeStartTime <= 0 or workspace:GetServerTimeNow() < pvpMatch.TreeStartTime then
+				return
+			end
+		end
 		-- Shifting out of Neutral before Green = False Start!
 		if not raceSession.IsAuto then
 			raceHud.SetTreeState(3, false, true)
@@ -936,6 +1214,10 @@ end
 -- CREATE UIs
 ---------------------------------------------------------------------
 local function exitRace(overrideScreen: AppScreen?)
+	if raceSession.RaceMode == "PVP" and pvpMatch.Active then
+		pvpMatch.Active = false
+		PvPClientAction:FireServer("FORFEIT", { MatchId = pvpMatch.MatchId })
+	end
 	local dest = overrideScreen or raceLaunchScreen
 	enterScreen(dest)
 	if pendingTestDriveOfferCarId then
@@ -972,7 +1254,9 @@ local function toggleMute(): boolean
 		raceHud.SetMutedVisual(isMuted)
 	end
 	local msg = if isMuted then "Audio Muted" else "Audio Unmuted"
-	if mode == "GARAGE" or mode == "SHOP" or mode == "DYNO" or screen == "STORY" or screen == "RACEHUB" then
+	if screen == "PVP" and pvpUi then
+		pvpUi.ShowToast(msg, false)
+	elseif mode == "GARAGE" or mode == "SHOP" or mode == "DYNO" or screen == "STORY" or screen == "RACEHUB" then
 		garageUi.ShowToast(msg, false)
 	elseif screen == "MAIN_MENU" or screen == "PLAY_MENU" then
 		mainMenuUi.ShowToast(msg, false)
@@ -981,7 +1265,9 @@ local function toggleMute(): boolean
 end
 
 local function showLiveToast(msg: string, isError: boolean?)
-	if screen == "MAIN_MENU" or screen == "PLAY_MENU" then
+	if screen == "PVP" and pvpUi then
+		pvpUi.ShowToast(msg, isError)
+	elseif screen == "MAIN_MENU" or screen == "PLAY_MENU" then
 		mainMenuUi.ShowToast(msg, isError)
 	else
 		garageUi.ShowToast(msg, isError)
@@ -995,13 +1281,7 @@ local function handlePurchase(kind: "GAMEPASS" | "PRODUCT", key: string)
 		return
 	end
 	local assetId = tonumber(def.Id) or 0
-	if assetId > 0 then
-		if kind == "GAMEPASS" then
-			MarketplaceService:PromptGamePassPurchase(localPlayer, assetId)
-		else
-			MarketplaceService:PromptProductPurchase(localPlayer, assetId)
-		end
-	elseif RunService:IsStudio() and mon.ALLOW_STUDIO_TEST_PURCHASES then
+	if profile.IsAdmin == true or (assetId <= 0 and RunService:IsStudio() and mon.ALLOW_STUDIO_TEST_PURCHASES) then
 		task.spawn(function()
 			local ok, res = pcall(function()
 				return RequestStudioTestPurchase:InvokeServer(kind, key)
@@ -1017,12 +1297,18 @@ local function handlePurchase(kind: "GAMEPASS" | "PRODUCT", key: string)
 					end
 					syncProfileToUI()
 					SoundController.PlayCashRegister()
-					showLiveToast(res.Message or "Test purchase complete!", false)
+					showLiveToast(res.Message or "Free claim complete!", false)
 				else
 					showLiveToast(res.Message or "Purchase unavailable.", true)
 				end
 			end
 		end)
+	elseif assetId > 0 then
+		if kind == "GAMEPASS" then
+			MarketplaceService:PromptGamePassPurchase(localPlayer, assetId)
+		else
+			MarketplaceService:PromptProductPurchase(localPlayer, assetId)
+		end
 	else
 		showLiveToast("Creator Hub Asset ID not configured yet!", true)
 	end
@@ -1218,6 +1504,296 @@ ProfileUpdated.OnClientEvent:Connect(function(payload)
 	end
 end)
 
+local function refreshPvPLobby()
+	task.spawn(function()
+		local ok, res = pcall(function()
+			return PvPGetLobbyState:InvokeServer()
+		end)
+		if ok and type(res) == "table" and res.Success and pvpUi then
+			pvpUi.SetLobbyState(res)
+		end
+	end)
+end
+
+pvpUi = PvPUI.Create(playerGui, {
+	OnBack = function()
+		enterScreen("PLAY_MENU")
+	end,
+	OnRefreshLobby = function()
+		refreshPvPLobby()
+	end,
+	OnJoinQueue = function(opts)
+		task.spawn(function()
+			local ok, res = pcall(function()
+				return PvPJoinQueue:InvokeServer(opts)
+			end)
+			if ok and res then
+				if res.Success then
+					if not res.MatchedImmediately then
+						inPvPQueue = true
+						pvpUi.SetQueueUpdate({
+							InQueue = true,
+							ElapsedSec = 0,
+							CanPracticeFallback = res.CanPracticeFallback == true,
+							Message = res.Message,
+						})
+						refreshPvPLobby()
+					else
+						inPvPQueue = false
+					end
+				else
+					pvpUi.ShowToast(res.Message or "Cannot join Quick Play.", true)
+				end
+			end
+		end)
+	end,
+	OnLeaveQueue = function()
+		task.spawn(function()
+			local ok, res = pcall(function()
+				return PvPLeaveQueue:InvokeServer()
+			end)
+			if ok and res and res.Success then
+				pvpUi.SetQueueUpdate({ InQueue = false, Message = res.Message })
+				refreshPvPLobby()
+			end
+		end)
+	end,
+	OnStartPracticeMatch = function(opts)
+		task.spawn(function()
+			local ok, res = pcall(function()
+				return PvPStartPracticeMatch:InvokeServer(opts)
+			end)
+			if ok and res and not res.Success then
+				pvpUi.ShowToast(res.Message or "Unable to launch practice match.", true)
+			end
+		end)
+	end,
+	OnSendChallenge = function(targetUserId, opts)
+		task.spawn(function()
+			local ok, res = pcall(function()
+				return PvPSendChallenge:InvokeServer(targetUserId, opts)
+			end)
+			if ok and res then
+				pvpUi.ShowToast(res.Message or (if res.Success then "Challenge sent!" else "Cannot send challenge."), not res.Success)
+				refreshPvPLobby()
+			end
+		end)
+	end,
+	OnRespondChallenge = function(challengeId, accept, _isAuto)
+		task.spawn(function()
+			local ok, res = pcall(function()
+				return PvPRespondChallenge:InvokeServer(challengeId, accept)
+			end)
+			if ok and res then
+				if not res.Success then
+					showLiveToast(res.Message or "Challenge failed.", true)
+				elseif not accept then
+					showLiveToast(res.Message or "Challenge declined.", false)
+				end
+				refreshPvPLobby()
+			end
+		end)
+	end,
+	OnCancelChallenge = function(challengeId)
+		task.spawn(function()
+			local ok, res = pcall(function()
+				return PvPCancelChallenge:InvokeServer(challengeId)
+			end)
+			if ok and res then
+				pvpUi.ShowToast(res.Message or "Challenge cancelled.", not res.Success)
+				refreshPvPLobby()
+			end
+		end)
+	end,
+	OnJoinFriendServer = function(placeId, gameId)
+		task.spawn(function()
+			pvpUi.ShowToast("Joining friend's server...", false)
+			local ok, res = pcall(function()
+				return PvPJoinFriendServer:InvokeServer(placeId, gameId)
+			end)
+			if ok and res and not res.Success then
+				pvpUi.ShowToast(res.Message or "Could not join friend's server.", true)
+			end
+		end)
+	end,
+	OnOpenLeaderboard = function()
+		if liveOpsUi then
+			liveOpsUi.OpenModal("RANKS", "PvpELO")
+		end
+	end,
+})
+
+PvPStateEvent.OnClientEvent:Connect(function(eventType: string, payload: any)
+	if eventType == "QUEUE_UPDATE" then
+		if type(payload) == "table" then
+			inPvPQueue = payload.InQueue == true
+		end
+		if pvpUi then
+			pvpUi.SetQueueUpdate(payload)
+		end
+	elseif eventType == "LOBBY_DIRTY" then
+		if pvpUi and pvpUi.IsVisible() then
+			refreshPvPLobby()
+		end
+	elseif eventType == "CHALLENGE_RECEIVED" then
+		if pvpUi then
+			pvpUi.ShowIncomingChallenge(payload)
+		end
+	elseif eventType == "CHALLENGE_UPDATED" then
+		if type(payload) == "table" then
+			if pvpUi then
+				pvpUi.ClearChallengeBanner(payload.ChallengeId)
+				if pvpUi.IsVisible() then
+					refreshPvPLobby()
+				end
+			end
+			if payload.Message and payload.Message ~= "" then
+				showLiveToast(payload.Message, payload.Status == "DECLINED" or payload.Status == "FAILED")
+			end
+		end
+	elseif eventType == "MATCH_FOUND" then
+		inPvPQueue = false
+		startPvPMatch(payload)
+	elseif eventType == "OPPONENT_STAGED" then
+		if raceSession.RaceMode == "PVP" and pvpMatch.Active and type(payload) == "table" and payload.MatchId == pvpMatch.MatchId then
+			raceHud.ShowCallout(
+				string.upper(tostring(payload.OpponentName or "OPPONENT")) .. " IS STAGED! ROLL TO THE LINE!",
+				Color3.fromRGB(255, 224, 88)
+			)
+		end
+	elseif eventType == "STAGING_START" then
+		if raceSession.RaceMode == "PVP" and pvpMatch.Active and type(payload) == "table" and payload.MatchId == pvpMatch.MatchId then
+			pvpMatch.TreeStartTime = tonumber(payload.TreeStartTime) or workspace:GetServerTimeNow()
+			pvpMatch.GreenTime = tonumber(payload.GreenTime) or (pvpMatch.TreeStartTime + 2.65)
+			if mode == "BURNOUT" then
+				stageFromBurnout()
+			else
+				raceHud.ShowCallout("BOTH CARS STAGED! WATCH THE TREE!", Color3.fromRGB(255, 230, 105))
+			end
+		end
+	elseif eventType == "OPPONENT_FINISHED" then
+		if raceSession.RaceMode == "PVP" and pvpMatch.Active and type(payload) == "table" and payload.MatchId == pvpMatch.MatchId then
+			if payload.FalseStart then
+				raceHud.ShowCallout(
+					string.upper(tostring(payload.OpponentName or "OPPONENT")) .. " RED-LIGHTED! FINISH CLEAN TO WIN!",
+					Color3.fromRGB(85, 250, 145)
+				)
+			else
+				raceHud.ShowCallout(
+					string.format("%s FINISHED IN %.3fs!", string.upper(tostring(payload.OpponentName or "OPPONENT")), tonumber(payload.OpponentET) or 0),
+					Color3.fromRGB(255, 200, 75)
+				)
+			end
+		end
+	elseif eventType == "MATCH_CANCELLED" then
+		if raceSession.RaceMode == "PVP" and pvpMatch.Active then
+			pvpMatch.Active = false
+			enterScreen("PVP")
+			if type(payload) == "table" and payload.Message then
+				showLiveToast(payload.Message, true)
+			end
+		end
+	elseif eventType == "MATCH_RESULT" then
+		if type(payload) ~= "table" then
+			return
+		end
+		pvpMatch.Active = false
+		lastPvPResult = payload
+		mode = "FINISHED"
+
+		if payload.Profile then
+			profile = payload.Profile
+		end
+		if payload.RetentionState then
+			liveRetState = payload.RetentionState
+		end
+		if payload.MonetizationState then
+			liveMonState = payload.MonetizationState
+		end
+		syncProfileToUI()
+
+		local bonusLines: { string } = {}
+		if payload.IsPracticeBot then
+			table.insert(bonusLines, "MODE:           PRACTICE RIVAL (NO ELO CHANGE)")
+		else
+			local sign = if (payload.EloDelta or 0) >= 0 then "+" else ""
+			local capNote = if payload.EloCapped then " (HOURLY CAP)" else ""
+			table.insert(
+				bonusLines,
+				string.format("PVP ELO:        %d (%s%d)%s", math.floor(payload.NewELO or 1000), sign, math.floor(payload.EloDelta or 0), capNote)
+			)
+			table.insert(bonusLines, "PVP RANK:       " .. tostring(payload.NewRankName or "RACER"))
+		end
+
+		if (payload.Wager or 0) > 0 then
+			local wNet = tonumber(payload.WagerNet) or 0
+			local wTxt = if wNet > 0
+				then string.format("+$%d PROFIT (POT $%d)", wNet, payload.Wager * 2)
+				elseif wNet < 0 then string.format("-$%d LOST", math.abs(wNet))
+				else "REFUNDED (DRAW)"
+			table.insert(bonusLines, "WAGER RESULT:   " .. wTxt)
+		end
+
+		if payload.BonusBreakdown then
+			local bb = payload.BonusBreakdown
+			if (bb.SeasonXP or 0) > 0 then
+				table.insert(bonusLines, string.format("SEASON PASS:    +%d XP", bb.SeasonXP))
+			end
+			if bb.OnboardingBonus then
+				table.insert(bonusLines, "ROOKIE BONUS:   +$2,500 + 1x FREE CRATE KEY!")
+				SoundController.PlayCashRegister()
+			end
+		end
+
+		if payload.Won then
+			SoundController.PlayCashRegister()
+		end
+
+		local primaryText = if payload.Mode == "QUICK_PLAY"
+			then "PLAY AGAIN"
+			elseif payload.Mode == "PRACTICE_BOT" then "RACE AGAIN"
+			else "REMATCH"
+
+		raceHud.ShowResults({
+			Won = payload.Won == true,
+			IsDraw = payload.IsDraw == true,
+			FalseStart = payload.FalseStart == true,
+			TrackName = payload.TrackName,
+			OpponentName = tostring(payload.OpponentName or "Online Rival"),
+			DistanceName = tostring(payload.DistanceName or "1/4 Mile"),
+			PlayerET = tonumber(payload.PlayerET) or 99.999,
+			OpponentET = tonumber(payload.OpponentET) or 99.999,
+			ReactionTime = tonumber(payload.ReactionTime) or 0,
+			SixtyFt = tonumber(payload.SixtyFt) or 0,
+			TrapMPH = tonumber(payload.TrapMPH) or 0,
+			PerfectShifts = tonumber(payload.PerfectShifts) or 0,
+			Reward = tonumber(payload.TotalReward) or 0,
+			ShiftBonus = tonumber(payload.ShiftBonus) or 0,
+			NewRecord = payload.NewRecord == true,
+			TournamentBanner = tostring(payload.WinReason or "ONLINE PVP RESULT"),
+			BonusLines = bonusLines,
+			PrimaryButtonText = primaryText,
+		})
+	end
+end)
+
+PvPTelemetry.OnClientEvent:Connect(function(packet: any)
+	if not pvpMatch.Active or pvpMatch.IsPracticeBot or type(packet) ~= "table" then
+		return
+	end
+	if packet.MatchId ~= pvpMatch.MatchId then
+		return
+	end
+	pvpMatch.RemoteTargetDist = tonumber(packet.DistFt) or pvpMatch.RemoteTargetDist
+	pvpMatch.RemoteSpeed = tonumber(packet.SpeedFtSec) or 0
+	pvpMatch.RemotePitch = tonumber(packet.PitchDeg) or 0
+	pvpMatch.RemoteSpin = tonumber(packet.Wheelspin) or 0
+	pvpMatch.RemoteNos = packet.NosActive == true
+	pvpMatch.RemoteBackfire = packet.Backfire == true
+	pvpMatch.RemoteBraking = packet.Braking == true
+	pvpMatch.LastPacketAt = os.clock()
+end)
+
 dialogueUi = DialogueUI.Create(playerGui)
 
 topBarUi = TopBarUI.Create(playerGui, {
@@ -1245,6 +1821,9 @@ mainMenuUi = MainMenuUI.Create(playerGui, {
 	end,
 	OnOpenRaceNow = function()
 		enterScreen("RACEHUB")
+	end,
+	OnOpenPvP = function()
+		enterScreen("PVP")
 	end,
 	OnBackToMain = function()
 		enterScreen("MAIN_MENU")
@@ -1275,7 +1854,46 @@ raceHud = RaceHUD.Create(playerGui, {
 		return toggleMute()
 	end,
 	OnRaceAgain = function()
-		if raceSession.RaceMode == "TEST_DRIVE" then
+		if raceSession.RaceMode == "PVP" then
+			local last = lastPvPResult
+			if last and last.Mode == "PRACTICE_BOT" then
+				task.spawn(function()
+					PvPStartPracticeMatch:InvokeServer({
+						TrackId = last.TrackId or "ANY",
+						DistanceName = last.DistanceName or "1/4 Mile",
+					})
+				end)
+			elseif last and last.Mode == "QUICK_PLAY" then
+				enterScreen("PVP", "QUICK_PLAY")
+				local opts = pvpUi.GetSelectedOptions()
+				task.spawn(function()
+					local ok, res = pcall(function()
+						return PvPJoinQueue:InvokeServer(opts)
+					end)
+					if ok and res and res.Success and not res.MatchedImmediately then
+						inPvPQueue = true
+						pvpUi.SetQueueUpdate({ InQueue = true, ElapsedSec = 0, Message = res.Message })
+					end
+				end)
+			elseif last and (last.OpponentUserId or 0) > 0 then
+				enterScreen("PVP", "FRIENDS")
+				task.spawn(function()
+					local ok, res = pcall(function()
+						return PvPSendChallenge:InvokeServer(last.OpponentUserId, {
+							TrackId = last.TrackId or "pro_dragway",
+							DistanceName = last.DistanceName or "1/4 Mile",
+							Wager = last.Wager or 0,
+						})
+					end)
+					if ok and res then
+						pvpUi.ShowToast(res.Message or "Rematch challenge sent!", not res.Success)
+						refreshPvPLobby()
+					end
+				end)
+			else
+				enterScreen("PVP")
+			end
+		elseif raceSession.RaceMode == "TEST_DRIVE" then
 			exitRace("SHOP")
 		elseif raceSession.RaceMode == "TOURNAMENT" then
 			enterScreen("RACEHUB")
@@ -1494,7 +2112,7 @@ garageUi = GarageUI.Create(playerGui, {
 				SoundController.PlayMenuClick(false)
 				local tdSlot = GameConfig.CreateDefaultCarSlot(carId)
 				local tdStats = CarPhysics.ComputeStats({ SelectedCar = carId, GarageSlots = { [carId] = tdSlot } }, carId)
-				local paceOpp = CarPhysics.GenerateQuickMatchOpponent(tdStats)
+				local paceOpp = CarPhysics.GenerateQuickRaceOpponent(tdStats)
 				startRaceWithOpponent(paceOpp, "pro_dragway", "1/4 Mile", false, "TEST_DRIVE", nil, nil, carId)
 			else
 				garageUi.ShowToast((res and res.Message) or "Test drive already used!", true)
@@ -1608,7 +2226,11 @@ local function handleBackNavigation()
 		return
 	end
 	if mode == "MENU" then
-		if screen == "STORY" or screen == "RACEHUB" then
+		if screen == "PVP" then
+			if pvpUi and pvpUi.HandleBack() then
+				SoundController.PlayMenuClick(true)
+			end
+		elseif screen == "STORY" or screen == "RACEHUB" then
 			if not garageUi.HandleBack() then
 				SoundController.PlayMenuClick(true)
 				enterScreen("PLAY_MENU")
@@ -1910,6 +2532,9 @@ RunService.RenderStepped:Connect(function(dt)
 	local renderAIPitch = 0.0
 	local renderAIBrake = false
 
+	local isPvP = (raceSession.RaceMode == "PVP")
+	local isHumanPvP = isPvP and pvpMatch.Active and (not pvpMatch.IsPracticeBot)
+
 	if mode == "BURNOUT" then
 		raceSession.BurnoutTimer += clampedDt
 		sim.Gear = 0
@@ -1935,10 +2560,14 @@ RunService.RenderStepped:Connect(function(dt)
 		renderPlayerBrake = true
 		renderAIBrake = true
 
-		local timeLeft = BURNOUT_MAX_TIME - raceSession.BurnoutTimer
+		local timeLeft = if isPvP and pvpMatch.Active
+			then math.max(0, pvpMatch.BurnoutEndTime - workspace:GetServerTimeNow())
+			else (BURNOUT_MAX_TIME - raceSession.BurnoutTimer)
 		raceHud.UpdateBurnout(sim.TireTemp, timeLeft)
 		SoundController.UpdatePlayerEngine(sim.RPM, stats.IdleRPM, stats.Redline, throttle, "BURNOUT", sim.RevLimiterHit, burnoutSpin, false, clampedDt)
-		SoundController.UpdateAIEngine(true, 12, 17, clampedDt)
+		if not isHumanPvP then
+			SoundController.UpdateAIEngine(true, 12, 17, clampedDt)
+		end
 		InputResponsive.SetContinuousRumble(burnoutSpin * 0.28, burnoutSpin * 0.35)
 
 		if timeLeft <= 0 then
@@ -1954,7 +2583,17 @@ RunService.RenderStepped:Connect(function(dt)
 		sim.SpeedFtSec = 0
 
 		local t = raceSession.StageTimer
-		if t < 0.7 then
+		local waitForPvPSync = false
+		if isPvP and pvpMatch.Active then
+			if pvpMatch.TreeStartTime <= 0 then
+				waitForPvPSync = true
+				t = 0
+			else
+				t = workspace:GetServerTimeNow() - pvpMatch.TreeStartTime
+			end
+		end
+
+		if waitForPvPSync or t < 0.7 then
 			raceHud.SetTreeState(0, false, false)
 			world2D.SetTreeState(0, false, false)
 		elseif t < 1.35 then
@@ -1987,7 +2626,9 @@ RunService.RenderStepped:Connect(function(dt)
 				SoundController.PlayTreeGreen()
 			end
 			mode = "RACING"
-			raceSession.ElapsedTime = 0
+			raceSession.ElapsedTime = if isPvP and pvpMatch.GreenTime > 0
+				then math.max(0, workspace:GetServerTimeNow() - pvpMatch.GreenTime)
+				else 0
 
 			if raceSession.IsAuto then
 				sim.Gear = 1
@@ -2012,7 +2653,9 @@ RunService.RenderStepped:Connect(function(dt)
 		renderAIBrake = true
 
 		SoundController.UpdatePlayerEngine(sim.RPM, stats.IdleRPM, stats.Redline, throttle, "STAGING", sim.RevLimiterHit, 0, false, clampedDt)
-		SoundController.UpdateAIEngine(true, 18, 0, clampedDt)
+		if not isHumanPvP then
+			SoundController.UpdateAIEngine(true, 18, 0, clampedDt)
+		end
 		InputResponsive.SetContinuousRumble(if sim.RevLimiterHit then 0.22 else throttle * 0.08, if sim.RevLimiterHit then 0.25 else 0)
 	elseif mode == "RACING" then
 		raceSession.ElapsedTime += clampedDt
@@ -2070,27 +2713,30 @@ RunService.RenderStepped:Connect(function(dt)
 			end
 		end
 
-		-- Update AI opponent position along its realistic AIProfile curve (RT, Launch vs Top-End, NOS surge!)
-		local aiDist, aiSpeed, aiNos, aiSpin = 0, 0, false, 0
-		if raceSession.AIPlan then
-			aiDist, aiSpeed, aiNos, aiSpin = CarPhysics.EvaluateAIAtTime(raceSession.AIPlan, raceSession.ElapsedTime)
-		else
-			aiDist, aiSpeed = CarPhysics.ComputeAIDistance(raceSession.ElapsedTime, raceSession.OpponentET, raceSession.TargetDistFt)
+		-- Update opponent position: AI curve for solo/practice modes, live telemetry for human PvP!
+		if not isHumanPvP then
+			local aiDist, aiSpeed, aiNos, aiSpin = 0, 0, false, 0
+			if raceSession.AIPlan then
+				aiDist, aiSpeed, aiNos, aiSpin = CarPhysics.EvaluateAIAtTime(raceSession.AIPlan, raceSession.ElapsedTime)
+			else
+				aiDist, aiSpeed = CarPhysics.ComputeAIDistance(raceSession.ElapsedTime, raceSession.OpponentET, raceSession.TargetDistFt)
+			end
+			raceSession.AIDistFt = aiDist
+			raceSession.AISpeedFtSec = aiSpeed
+			raceSession.AINosActive = aiNos
+			raceSession.AIWheelspin = aiSpin
+			raceSession.AIWheelAngle += (aiSpeed / 1.5) * clampedDt
+			if aiSpin > 0.1 then
+				raceSession.AIWheelAngle += aiSpin * 20 * clampedDt
+			end
+			renderAIPitch = if aiSpeed < 5 then 0 elseif aiNos then 3.4 elseif aiSpin > 0.15 then 3.0 else 1.2
 		end
-		raceSession.AIDistFt = aiDist
-		raceSession.AISpeedFtSec = aiSpeed
-		raceSession.AINosActive = aiNos
-		raceSession.AIWheelspin = aiSpin
 
-		-- Advance wheel rotations & launch squat pitch
+		-- Advance player wheel rotations & launch squat pitch
 		local pWheelRad = playerSprite and playerSprite.WheelRadius or 1.5
 		raceSession.PlayerWheelAngle += (sim.SpeedFtSec / pWheelRad) * clampedDt
 		if sim.Wheelspin > 0.1 then
 			raceSession.PlayerWheelAngle += sim.Wheelspin * 26 * clampedDt
-		end
-		raceSession.AIWheelAngle += (aiSpeed / 1.5) * clampedDt
-		if aiSpin > 0.1 then
-			raceSession.AIWheelAngle += aiSpin * 20 * clampedDt
 		end
 
 		local targetPitch = 0
@@ -2108,7 +2754,6 @@ RunService.RenderStepped:Connect(function(dt)
 		renderPlayerSpin = sim.Wheelspin
 		renderPlayerBackfire = sim.RevLimiterHit or (raceSession.BackfireTimer > 0)
 		renderPlayerNos = sim.NosActive
-		renderAIPitch = if aiSpeed < 5 then 0 elseif aiNos then 3.4 elseif aiSpin > 0.15 then 3.0 else 1.2
 
 		-- Check Finish Line!
 		if sim.DistanceFt >= raceSession.TargetDistFt then
@@ -2117,7 +2762,9 @@ RunService.RenderStepped:Connect(function(dt)
 		end
 
 		SoundController.UpdatePlayerEngine(sim.RPM, stats.IdleRPM, stats.Redline, throttle, "RACING", sim.RevLimiterHit, sim.Wheelspin, sim.NosActive, clampedDt)
-		SoundController.UpdateAIEngine(true, aiSpeed, sim.DistanceFt - aiDist, clampedDt)
+		if not isHumanPvP then
+			SoundController.UpdateAIEngine(true, raceSession.AISpeedFtSec, sim.DistanceFt - raceSession.AIDistFt, clampedDt)
+		end
 		local rumbleL = math.clamp(sim.Wheelspin * 0.45 + (if sim.NosActive then 0.20 else 0), 0, 0.8)
 		local rumbleS = math.clamp((if sim.NosActive then 0.42 else 0) + (if sim.RevLimiterHit then 0.28 else 0) + sim.Wheelspin * 0.2, 0, 0.85)
 		InputResponsive.SetContinuousRumble(rumbleL, rumbleS)
@@ -2128,18 +2775,63 @@ RunService.RenderStepped:Connect(function(dt)
 		raceSession.PlayerWheelAngle += (sim.SpeedFtSec / 1.5) * clampedDt
 		raceSession.PitchDeg = raceSession.PitchDeg + (-1.8 - raceSession.PitchDeg) * math.min(1, clampedDt * 6)
 
-		raceSession.AISpeedFtSec = math.max(0, raceSession.AISpeedFtSec - 95 * clampedDt)
-		raceSession.AIDistFt += raceSession.AISpeedFtSec * clampedDt
-		raceSession.AIWheelAngle += (raceSession.AISpeedFtSec / 1.5) * clampedDt
+		if not isHumanPvP then
+			raceSession.AISpeedFtSec = math.max(0, raceSession.AISpeedFtSec - 95 * clampedDt)
+			raceSession.AIDistFt += raceSession.AISpeedFtSec * clampedDt
+			raceSession.AIWheelAngle += (raceSession.AISpeedFtSec / 1.5) * clampedDt
+			renderAIBrake = (raceSession.AISpeedFtSec > 5)
+		end
 
 		renderPlayerDist = sim.DistanceFt
 		renderPlayerPitch = if sim.SpeedFtSec > 5 then raceSession.PitchDeg else 0
 		renderPlayerBrake = (sim.SpeedFtSec > 5)
-		renderAIBrake = (raceSession.AISpeedFtSec > 5)
 
 		local coastRPM = stats.IdleRPM + math.clamp(sim.SpeedFtSec / 220, 0, 1) * (stats.Redline - stats.IdleRPM) * 0.55
 		SoundController.UpdatePlayerEngine(coastRPM, stats.IdleRPM, stats.Redline, 0, "FINISHED", false, 0, false, clampedDt)
-		SoundController.UpdateAIEngine(raceSession.AISpeedFtSec > 4, raceSession.AISpeedFtSec, sim.DistanceFt - raceSession.AIDistFt, clampedDt)
+		if not isHumanPvP then
+			SoundController.UpdateAIEngine(raceSession.AISpeedFtSec > 4, raceSession.AISpeedFtSec, sim.DistanceFt - raceSession.AIDistFt, clampedDt)
+		end
+	end
+
+	-- Online Human PvP: Smooth 60 FPS interpolation of opponent telemetry + 20 Hz outbound relay!
+	if isHumanPvP then
+		local nowClk = os.clock()
+		local packetAge = nowClk - pvpMatch.LastPacketAt
+		if packetAge < 0.65 then
+			pvpMatch.RemoteTargetDist += pvpMatch.RemoteSpeed * clampedDt
+		end
+		local blend = math.min(1, clampedDt * 16)
+		raceSession.AIDistFt = raceSession.AIDistFt + (pvpMatch.RemoteTargetDist - raceSession.AIDistFt) * blend
+		raceSession.AISpeedFtSec = pvpMatch.RemoteSpeed
+		raceSession.AINosActive = pvpMatch.RemoteNos
+		raceSession.AIWheelspin = pvpMatch.RemoteSpin
+		raceSession.AIWheelAngle += (pvpMatch.RemoteSpeed / 1.5) * clampedDt
+		if pvpMatch.RemoteSpin > 0.1 then
+			raceSession.AIWheelAngle += pvpMatch.RemoteSpin * 24 * clampedDt
+		end
+		renderAIPitch = pvpMatch.RemotePitch
+		renderAIBrake = pvpMatch.RemoteBraking
+		SoundController.UpdateAIEngine(
+			(mode == "BURNOUT" or mode == "STAGING" or mode == "RACING" or pvpMatch.RemoteSpeed > 4),
+			math.max(if mode == "STAGING" then 18 else 0, pvpMatch.RemoteSpeed),
+			renderPlayerDist - raceSession.AIDistFt,
+			clampedDt
+		)
+
+		if (nowClk - pvpMatch.LastTelemetrySent) >= 0.05 then
+			pvpMatch.LastTelemetrySent = nowClk
+			PvPTelemetry:FireServer({
+				MatchId = pvpMatch.MatchId,
+				DistFt = renderPlayerDist,
+				SpeedFtSec = sim.SpeedFtSec,
+				PitchDeg = renderPlayerPitch,
+				Wheelspin = renderPlayerSpin,
+				NosActive = renderPlayerNos,
+				Backfire = renderPlayerBackfire,
+				Braking = renderPlayerBrake,
+				TireTemp = sim.TireTemp,
+			})
+		end
 	end
 
 	-- Update HUD Telemetry

@@ -35,6 +35,17 @@
         "RequestStudioTestPurchase": { "$className": "RemoteFunction" },
         "GetLeaderboards": { "$className": "RemoteFunction" },
         "StartTestDrive": { "$className": "RemoteFunction" },
+        "PvPGetLobbyState": { "$className": "RemoteFunction" },
+        "PvPJoinQueue": { "$className": "RemoteFunction" },
+        "PvPLeaveQueue": { "$className": "RemoteFunction" },
+        "PvPSendChallenge": { "$className": "RemoteFunction" },
+        "PvPRespondChallenge": { "$className": "RemoteFunction" },
+        "PvPCancelChallenge": { "$className": "RemoteFunction" },
+        "PvPJoinFriendServer": { "$className": "RemoteFunction" },
+        "PvPStartPracticeMatch": { "$className": "RemoteFunction" },
+        "PvPClientAction": { "$className": "RemoteEvent" },
+        "PvPStateEvent": { "$className": "RemoteEvent" },
+        "PvPTelemetry": { "$className": "RemoteEvent" },
         "ServerAnnouncement": { "$className": "RemoteEvent" },
         "ProfileUpdated": { "$className": "RemoteEvent" }
       }

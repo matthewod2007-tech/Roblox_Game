@@ -225,6 +225,17 @@ $remoteDefinitions = @(
     @{ Name = "RequestStudioTestPurchase"; Class = "RemoteFunction" },
     @{ Name = "GetLeaderboards";          Class = "RemoteFunction" },
     @{ Name = "StartTestDrive";           Class = "RemoteFunction" },
+    @{ Name = "PvPGetLobbyState";         Class = "RemoteFunction" },
+    @{ Name = "PvPJoinQueue";             Class = "RemoteFunction" },
+    @{ Name = "PvPLeaveQueue";            Class = "RemoteFunction" },
+    @{ Name = "PvPSendChallenge";         Class = "RemoteFunction" },
+    @{ Name = "PvPRespondChallenge";      Class = "RemoteFunction" },
+    @{ Name = "PvPCancelChallenge";       Class = "RemoteFunction" },
+    @{ Name = "PvPJoinFriendServer";      Class = "RemoteFunction" },
+    @{ Name = "PvPStartPracticeMatch";    Class = "RemoteFunction" },
+    @{ Name = "PvPClientAction";          Class = "RemoteEvent" },
+    @{ Name = "PvPStateEvent";            Class = "RemoteEvent" },
+    @{ Name = "PvPTelemetry";             Class = "RemoteEvent" },
     @{ Name = "ServerAnnouncement";       Class = "RemoteEvent" },
     @{ Name = "ProfileUpdated";           Class = "RemoteEvent" }
 )

@@ -632,6 +632,9 @@ function RetentionService.StartTestDrive(player: Player, carId: any): any
 	if not car then
 		return { Success = false, Message = "Car not found." }
 	end
+	if car.AdminExclusive and not GameConfig.ADMIN.IsAdmin(player) then
+		return { Success = false, Message = "Admin-only exclusive car cannot be test driven!" }
+	end
 	local profile = ProfileService.GetProfile(player)
 	if profile.GarageSlots[carId] then
 		return { Success = false, Message = "You already own this car — select it in your Garage!" }
@@ -700,7 +703,7 @@ function RetentionService.RecordRaceProgress(
 				delta = 1
 			elseif c.Metric == "TrapOver115" and trapMPH >= 115 then
 				delta = 1
-			elseif c.Metric == "QuickWins" and won and raceMode == "QUICK_RACE" then
+			elseif c.Metric == "QuickWins" and won and (raceMode == "QUICK_RACE" or raceMode == "PVP") then
 				delta = 1
 			elseif c.Metric == "TournamentWins" and won and raceMode == "TOURNAMENT" then
 				delta = 1

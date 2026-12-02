@@ -53,11 +53,13 @@ function ShopService.BuyUpgrade(player: Player, category: any, upgradeId: any, c
 		}
 	end
 
-	if profile.Cash < item.Price then
+	local isAdmin = GameConfig.ADMIN.IsAdmin(player)
+	local price = if isAdmin then 0 else item.Price
+	if profile.Cash < price then
 		return { Success = false, Message = "Not enough cash!" }
 	end
 
-	profile.Cash -= item.Price
+	profile.Cash -= price
 	slot.OwnedUpgrades[upgradeId] = true
 	-- Not equipped here: installed later from the Garage (EquipUpgrade).
 
@@ -67,7 +69,9 @@ function ShopService.BuyUpgrade(player: Player, category: any, upgradeId: any, c
 
 	return {
 		Success = true,
-		Message = string.format("Bought %s for %s — install it in the Garage!", item.Name, carDef.Name),
+		Message = if isAdmin
+			then string.format("[ADMIN FREE] Claimed %s for %s — install in Garage!", item.Name, carDef.Name)
+			else string.format("Bought %s for %s — install it in the Garage!", item.Name, carDef.Name),
 		Profile = ProfileService.DeepCopy(profile),
 	}
 end
@@ -123,21 +127,26 @@ function ShopService.BuyCar(player: Player, carId: any)
 		}
 	end
 
-	if car.BossExclusive then
-		return { Success = false, Message = "Win this car in Story Mode Pink-Slip!" }
+	local isAdmin = GameConfig.ADMIN.IsAdmin(player)
+	if car.AdminExclusive and not isAdmin then
+		return { Success = false, Message = "This car is Admin-Only Exclusive!" }
 	end
-	if car.SpecialSource then
-		return { Success = false, Message = "Unlock via " .. tostring(car.SpecialLabel or car.SpecialSource) .. "!" }
+	if not isAdmin then
+		if car.BossExclusive then
+			return { Success = false, Message = "Win this car in Story Mode Pink-Slip!" }
+		end
+		if car.SpecialSource then
+			return { Success = false, Message = "Unlock via " .. tostring(car.SpecialLabel or car.SpecialSource) .. "!" }
+		end
 	end
 
-	if profile.Cash < car.Price then
+	local price = if isAdmin then 0 else car.Price
+	if profile.Cash < price then
 		return { Success = false, Message = "Not enough cash!" }
 	end
 
-	profile.Cash -= car.Price
-	profile.OwnedCars[carId] = true
-	profile.GarageSlots[carId] = GameConfig.CreateDefaultCarSlot(carId)
-	profile.SelectedCar = carId
+	profile.Cash -= price
+	ProfileService.GrantCar(player, carId, true)
 
 	ProfileService.MarkDirty(player)
 	ProfileService.UpdateLeaderstats(player, profile)
@@ -145,7 +154,7 @@ function ShopService.BuyCar(player: Player, carId: any)
 
 	return {
 		Success = true,
-		Message = "Bought " .. car.Name .. "!",
+		Message = if isAdmin then ("[ADMIN FREE] Unlocked " .. car.Name .. "!") else ("Bought " .. car.Name .. "!"),
 		Profile = ProfileService.DeepCopy(profile),
 	}
 end
@@ -210,8 +219,8 @@ function ShopService.SellCar(player: Player, carId: any)
 	end
 
 	local car = GameConfig.GetCarById(carId)
-	if car.BossExclusive or car.SpecialSource then
-		return { Success = false, Message = "Cannot sell exclusive Trophy / Special car!" }
+	if car.AdminExclusive or car.BossExclusive or car.SpecialSource then
+		return { Success = false, Message = "Cannot sell exclusive Admin / Trophy / Special car!" }
 	end
 	local refund = ShopService.EstimateCarSellValue(profile, carId)
 

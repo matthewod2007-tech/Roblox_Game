@@ -18,6 +18,7 @@ local StoryService = require(script.Parent:WaitForChild("StoryService"))
 local RetentionService = require(script.Parent:WaitForChild("RetentionService"))
 local MonetizationService = require(script.Parent:WaitForChild("MonetizationService"))
 local LeaderboardService = require(script.Parent:WaitForChild("LeaderboardService"))
+local PvPService = require(script.Parent:WaitForChild("PvPService"))
 
 local lastRaceTime: { [number]: number } = {}
 
@@ -48,6 +49,7 @@ Players.PlayerAdded:Connect(function(player)
 	ProfileService.LoadProfile(player)
 	RetentionService.OnPlayerAdded(player)
 	MonetizationService.OnPlayerAdded(player)
+	PvPService.OnPlayerAdded(player)
 
 	player.CharacterAdded:Connect(function(char)
 		task.defer(function()
@@ -61,6 +63,7 @@ Players.PlayerAdded:Connect(function(player)
 end)
 
 Players.PlayerRemoving:Connect(function(player)
+	PvPService.OnPlayerRemoving(player)
 	TournamentService.ClearPlayer(player)
 	StoryService.ClearPlayer(player)
 	RetentionService.OnPlayerRemoving(player)
@@ -81,6 +84,7 @@ for _, player in ipairs(Players:GetPlayers()) do
 	ProfileService.GetProfile(player)
 	RetentionService.OnPlayerAdded(player)
 	MonetizationService.OnPlayerAdded(player)
+	PvPService.OnPlayerAdded(player)
 end
 
 ---------------------------------------------------------------------
@@ -214,6 +218,47 @@ end
 local StartTestDrive = Remotes:WaitForChild("StartTestDrive") :: RemoteFunction
 StartTestDrive.OnServerInvoke = function(player, carId)
 	return RetentionService.StartTestDrive(player, carId)
+end
+
+-- Online PvP (Quick Play, Friend List, Direct Challenges & Escrowed Wagers)
+local PvPGetLobbyState = Remotes:WaitForChild("PvPGetLobbyState") :: RemoteFunction
+PvPGetLobbyState.OnServerInvoke = function(player)
+	return PvPService.GetLobbyState(player)
+end
+
+local PvPJoinQueue = Remotes:WaitForChild("PvPJoinQueue") :: RemoteFunction
+PvPJoinQueue.OnServerInvoke = function(player, opts)
+	return PvPService.JoinQueue(player, opts)
+end
+
+local PvPLeaveQueue = Remotes:WaitForChild("PvPLeaveQueue") :: RemoteFunction
+PvPLeaveQueue.OnServerInvoke = function(player)
+	return PvPService.LeaveQueue(player)
+end
+
+local PvPSendChallenge = Remotes:WaitForChild("PvPSendChallenge") :: RemoteFunction
+PvPSendChallenge.OnServerInvoke = function(player, targetUserId, opts)
+	return PvPService.SendChallenge(player, targetUserId, opts)
+end
+
+local PvPRespondChallenge = Remotes:WaitForChild("PvPRespondChallenge") :: RemoteFunction
+PvPRespondChallenge.OnServerInvoke = function(player, challengeId, accept)
+	return PvPService.RespondChallenge(player, challengeId, accept)
+end
+
+local PvPCancelChallenge = Remotes:WaitForChild("PvPCancelChallenge") :: RemoteFunction
+PvPCancelChallenge.OnServerInvoke = function(player, challengeId)
+	return PvPService.CancelChallenge(player, challengeId)
+end
+
+local PvPJoinFriendServer = Remotes:WaitForChild("PvPJoinFriendServer") :: RemoteFunction
+PvPJoinFriendServer.OnServerInvoke = function(player, placeId, gameId)
+	return PvPService.JoinFriendServer(player, placeId, gameId)
+end
+
+local PvPStartPracticeMatch = Remotes:WaitForChild("PvPStartPracticeMatch") :: RemoteFunction
+PvPStartPracticeMatch.OnServerInvoke = function(player, opts)
+	return PvPService.StartPracticeMatch(player, opts)
 end
 
 local SubmitRaceResult = Remotes:WaitForChild("SubmitRaceResult") :: RemoteFunction
@@ -412,13 +457,16 @@ SubmitRaceResult.OnServerInvoke = function(player, payload: any)
 		end
 	end
 
-	LeaderboardService.SubmitRun(
-		player,
-		profile.Stats.BestQuarterET or 99.999,
-		profile.Stats.BestTrapMPH or 0,
-		profile.Stats.Wins or 0,
-		newRecord and (distName == "1/4 Mile")
-	)
+	local activeCarDef = GameConfig.FindCarById(profile.SelectedCar)
+	if not (activeCarDef and activeCarDef.AdminExclusive) then
+		LeaderboardService.SubmitRun(
+			player,
+			profile.Stats.BestQuarterET or 99.999,
+			profile.Stats.BestTrapMPH or 0,
+			profile.Stats.Wins or 0,
+			newRecord and (distName == "1/4 Mile")
+		)
+	end
 
 	ProfileService.MarkDirty(player)
 	ProfileService.UpdateLeaderstats(player, profile)

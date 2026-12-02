@@ -14,6 +14,8 @@ local StoryData = require(DataFolder:WaitForChild("StoryData"))
 local AudioData = require(DataFolder:WaitForChild("AudioData"))
 local RetentionData = require(DataFolder:WaitForChild("RetentionData"))
 local MonetizationData = require(DataFolder:WaitForChild("MonetizationData"))
+local PvPData = require(DataFolder:WaitForChild("PvPData"))
+local AdminData = require(DataFolder:WaitForChild("AdminData"))
 
 local GameConfig = {}
 
@@ -28,6 +30,8 @@ GameConfig.Data = {
 	Audio = AudioData,
 	Retention = RetentionData,
 	Monetization = MonetizationData,
+	PvP = PvPData,
+	Admin = AdminData,
 }
 
 -- Backwards-compatible v1 exports
@@ -51,6 +55,8 @@ GameConfig.STORY_CHAPTERS = StoryData.CHAPTERS
 GameConfig.SOUND_IDS = AudioData.SOUND_IDS
 GameConfig.RETENTION = RetentionData
 GameConfig.MONETIZATION = MonetizationData
+GameConfig.PVP = PvPData
+GameConfig.ADMIN = AdminData
 
 GameConfig.PROFILE_SCHEMA_VERSION = 3
 

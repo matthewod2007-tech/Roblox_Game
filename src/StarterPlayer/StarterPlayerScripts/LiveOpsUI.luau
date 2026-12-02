@@ -115,7 +115,7 @@ function LiveOpsUI.Create(playerGui: PlayerGui, callbacks: LiveOpsCallbacks)
 	local currentModal: LiveOpsModal = "NONE"
 	local rewardsSubTab: "STREAK" | "CONTRACTS" | "CODES" = "STREAK"
 	local storeSubTab: "FEATURED" | "CRATES" | "CASH" | "PASSES" = "FEATURED"
-	local rankSubTab: "QuarterET" | "TrapMPH" | "Wins" = "QuarterET"
+	local rankSubTab: "QuarterET" | "TrapMPH" | "Wins" | "PvpELO" = "QuarterET"
 	local lastCrateResult: any = nil
 	local isSpinningCrate = false
 
@@ -1591,9 +1591,10 @@ function LiveOpsUI.Create(playerGui: PlayerGui, callbacks: LiveOpsCallbacks)
 		modalTitle.Text = "GLOBAL DRAG STRIP LEADERBOARDS"
 		modalStroke.Color = Color3.fromRGB(82, 182, 255)
 		makeSubTabs({
-			{ Id = "QuarterET", Label = "FASTEST 1/4 MILE" },
-			{ Id = "TrapMPH", Label = "TOP TRAP MPH" },
-			{ Id = "Wins", Label = "MOST WINS" },
+			{ Id = "QuarterET", Label = "1/4 MILE" },
+			{ Id = "TrapMPH", Label = "TOP MPH" },
+			{ Id = "Wins", Label = "WINS" },
+			{ Id = "PvpELO", Label = "PVP ELO" },
 		}, rankSubTab, function(id)
 			rankSubTab = id :: any
 			renderModal()
@@ -1660,6 +1661,8 @@ function LiveOpsUI.Create(playerGui: PlayerGui, callbacks: LiveOpsCallbacks)
 				valStr = string.format("%.3fs", (rowData.Value or 0) / 1000)
 			elseif rankSubTab == "TrapMPH" then
 				valStr = string.format("%.1f MPH", (rowData.Value or 0) / 10)
+			elseif rankSubTab == "PvpELO" then
+				valStr = tostring(rowData.Value or 1000) .. " ELO"
 			else
 				valStr = tostring(rowData.Value or 0) .. " WINS"
 			end
@@ -1836,6 +1839,9 @@ function LiveOpsUI.Create(playerGui: PlayerGui, callbacks: LiveOpsCallbacks)
 		elseif modal == "STORE" and subTab then
 			storeSubTab = subTab :: any
 		elseif modal == "RANKS" then
+			if subTab then
+				rankSubTab = subTab :: any
+			end
 			callbacks.OnRequestLeaderboards()
 		end
 		if callbacks.OnModalChanged then
