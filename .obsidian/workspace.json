@@ -4,21 +4,17 @@
     "type": "split",
     "children": [
       {
-        "id": "d5379fced3b661cb",
+        "id": "80b5dab70e4e23ad",
         "type": "tabs",
         "children": [
           {
-            "id": "05ba771c53606616",
+            "id": "a94f4b69760a46bf",
             "type": "leaf",
             "state": {
-              "type": "markdown",
-              "state": {
-                "file": "CHANGELOG.md",
-                "mode": "source",
-                "source": false
-              },
+              "type": "empty",
+              "state": {},
               "icon": "lucide-file",
-              "title": "CHANGELOG"
+              "title": "New tab"
             }
           }
         ]
@@ -188,10 +184,12 @@
       "bases:Create new base": false
     }
   },
-  "active": "05ba771c53606616",
+  "active": "a94f4b69760a46bf",
   "lastOpenFiles": [
-    "PROJECT_STATUS.md",
     "01 - Architecture & Overview.md",
+    "index.md",
+    "CHANGELOG.md",
+    "PROJECT_STATUS.md",
     "02 - Game Systems & Data Catalog.md"
   ]
 }

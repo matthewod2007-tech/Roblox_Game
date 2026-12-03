@@ -33,3 +33,44 @@ All Luau source scripts are also organized cleanly under `src/`. After editing a
 powershell -ExecutionPolicy Bypass -File .\build_rbxlx.ps1
 ```
 to regenerate `PixelDragRacer.rbxlx` (no extra tools required on Windows).
+
+---
+
+## ⚠️ VIBECODED DISCLAIMER
+
+> **This project was 100% VIBECODED.**  
+> It was created through an iterative, experimental process using AI-assisted development tools. While every feature was intentionally built and tested, the codebase represents a fluid collaboration between human creativity and AI assistance.
+
+**What this means:**
+- Features were conceived, refined, and implemented through an organic development flow
+- Code architecture emerged from experimentation rather than formal upfront planning
+- Bug fixes and improvements came through iterative feedback loops
+- The final product is fully functional and polished, but born from a vibe-driven process
+
+**No plagiarism intended:** This is an original creation inspired by the spirit of pixel art racing games, not a copy of any existing commercial product.
+
+---
+
+## Development Notes
+
+### Project Structure
+```
+.
+├── src/                    # All Luau source scripts
+│   ├── Client/             # Client-side scripts (UI, effects, networking)
+│   ├── Server/             # Server-side scripts (game logic, DataStore)
+│   └── Shared/             # Shared modules and utilities
+├── assets/                 # GUI assets, icons, and visual resources
+├── build_rbxlx.ps1         # Build script to compile .rbxlx
+├── PixelDragRacer.rbxlx    # Main game file (open in Roblox Studio)
+└── README.md               # This file
+```
+
+### Key Systems
+- **Engine/Turbo Physics**: Custom torque curves, boost pressure, and RPM simulation
+- **Gear Shifting Logic**: Manual and automatic transmission with redline safety
+- **Visual Feedback**: Exhaust smoke, tire marks, NOS flames, and dyno visualization
+- **Save System**: Player data persistence with DataStore integration
+- **Mobile/Controller Support**: Full gamepad and touch interface compatibility
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)
