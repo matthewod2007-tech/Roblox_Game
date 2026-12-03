@@ -53,6 +53,23 @@ function RaceHUD.Create(playerGui: PlayerGui, callbacks: RaceHUDCallbacks)
 	-----------------------------------------------------------------
 	local topBar = Instance.new("Frame")
 	topBar.Name = "TopBar"
+
+	-- Subtle portrait-only racing hint pill (keeps racing playable in portrait while suggesting landscape)
+	local rotateHintLbl = Instance.new("TextLabel")
+	rotateHintLbl.Name = "RotateHint"
+	rotateHintLbl.AnchorPoint = Vector2.new(0.5, 0)
+	rotateHintLbl.Size = UDim2.fromOffset(210, 20)
+	rotateHintLbl.Position = UDim2.new(0.5, 0, 0, 2)
+	rotateHintLbl.BackgroundColor3 = Color3.fromRGB(16, 22, 34)
+	rotateHintLbl.BackgroundTransparency = 0.25
+	rotateHintLbl.Font = Enum.Font.Code
+	rotateHintLbl.Text = "ROTATE FOR WIDER VIEW"
+	rotateHintLbl.TextColor3 = Color3.fromRGB(165, 210, 255)
+	rotateHintLbl.TextSize = 10
+	rotateHintLbl.Visible = false
+	rotateHintLbl.ZIndex = 12
+	rotateHintLbl.Parent = safeRoot
+	stroke(rotateHintLbl, Color3.fromRGB(72, 108, 165), 1)
 	topBar.AnchorPoint = Vector2.new(0.5, 0)
 	topBar.Size = UDim2.new(0, 560, 0, 68)
 	topBar.Position = UDim2.new(0.5, 0, 0, 0)
@@ -716,29 +733,33 @@ function RaceHUD.Create(playerGui: PlayerGui, callbacks: RaceHUDCallbacks)
 		local topUsedH = 74
 		local bottomUsedH = 152
 
-		-- 1. TOP BAR + MUTE + EXIT
+		-- 1. TOP BAR + MUTE + EXIT (enforce >= 44px height on touch devices)
+		local touchBtnH = if st.IsTouchDevice then 44 else 32
+		rotateHintLbl.Visible = st.IsPortrait
 		if st.IsPortrait or sw < 520 then
-			muteBtn.Size = UDim2.fromOffset(48, 32)
+			muteBtn.Size = UDim2.fromOffset(math.max(48, touchBtnH), touchBtnH)
 			muteBtn.Position = UDim2.fromOffset(0, 0)
 
-			exitBtn.Size = UDim2.fromOffset(82, 32)
+			exitBtn.Size = UDim2.fromOffset(82, touchBtnH)
 			exitBtn.Position = UDim2.new(1, 0, 0, 0)
 			exitBtn.Text = "MENU"
 			exitBtn.TextSize = 11
 
+			rotateHintLbl.Position = UDim2.new(0.5, 0, 0, math.floor((touchBtnH - 20) * 0.5))
 			topBar.Size = UDim2.fromOffset(sw, 54)
-			topBar.Position = UDim2.new(0.5, 0, 0, 36)
+			topBar.Position = UDim2.new(0.5, 0, 0, touchBtnH + 4)
 			timerLbl.TextSize = 18
 			distLbl.TextSize = 11
 			transLbl.TextSize = 11
 			trackBg.Size = UDim2.new(1, -18, 0, 16)
 			trackBg.Position = UDim2.new(0, 9, 1, -21)
-			topUsedH = 94
+			topUsedH = touchBtnH + 62
 		elseif st.IsCompact then
-			muteBtn.Size = UDim2.fromOffset(42, 34)
+			local cmpBtnH = if st.IsTouchDevice then 44 else 34
+			muteBtn.Size = UDim2.fromOffset(44, cmpBtnH)
 			muteBtn.Position = UDim2.fromOffset(0, 4)
 
-			exitBtn.Size = UDim2.fromOffset(76, 34)
+			exitBtn.Size = UDim2.fromOffset(78, cmpBtnH)
 			exitBtn.Position = UDim2.new(1, 0, 0, 4)
 			exitBtn.Text = "MENU"
 			exitBtn.TextSize = 11
@@ -810,8 +831,8 @@ function RaceHUD.Create(playerGui: PlayerGui, callbacks: RaceHUDCallbacks)
 			local upW = math.clamp(math.floor(sw * 0.135), 82, 108)
 			local upH = math.clamp(math.floor(sh * 0.20), 54, 72)
 			local dnW = math.clamp(math.floor(sw * 0.088), 52, 70)
-			local dnH = math.clamp(math.floor(sh * 0.14), 40, 50)
-			local nosH = math.clamp(math.floor(sh * 0.14), 38, 50)
+			local dnH = math.clamp(math.floor(sh * 0.14), if st.IsTouchDevice then 44 else 40, 52)
+			local nosH = math.clamp(math.floor(sh * 0.14), if st.IsTouchDevice then 44 else 38, 52)
 
 			shiftUpBtn.Size = UDim2.fromOffset(upW, upH)
 			shiftUpBtn.Position = UDim2.new(0, 0, 1, 0)
@@ -1067,6 +1088,8 @@ function RaceHUD.Create(playerGui: PlayerGui, callbacks: RaceHUDCallbacks)
 		PerfectShifts: number,
 		Reward: number,
 		ShiftBonus: number,
+		JumpStartFine: number?,
+		AntiCheatRejected: boolean?,
 		NewRecord: boolean,
 		TournamentBanner: string?,
 		CrateLabel: string?,
@@ -1139,7 +1162,21 @@ function RaceHUD.Create(playerGui: PlayerGui, callbacks: RaceHUDCallbacks)
 			end
 		end
 		table.insert(lines, "--------------------------------------")
-		table.insert(lines, string.format("CASH EARNED:    +$%d", res.Reward))
+		if res.AntiCheatRejected then
+			table.insert(lines, "TELEMETRY:      RUN REJECTED (INVALID)")
+		end
+		if (res.JumpStartFine or 0) > 0 then
+			table.insert(lines, string.format("JUMP START FINE: -$%d", math.floor(res.JumpStartFine or 0)))
+		end
+		if res.Reward > 0 then
+			table.insert(lines, string.format("CASH EARNED:    +$%d", res.Reward))
+		elseif res.FalseStart then
+			table.insert(lines, "CASH EARNED:    $0 (FALSE START)")
+		elseif not res.Won and not res.IsDraw then
+			table.insert(lines, "CASH EARNED:    $0 (LOSS)")
+		else
+			table.insert(lines, "CASH EARNED:    +$0")
+		end
 		slipText.Text = table.concat(lines, "\n")
 
 		local st = InputResponsive.GetState()

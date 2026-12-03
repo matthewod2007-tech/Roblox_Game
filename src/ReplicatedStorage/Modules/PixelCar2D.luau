@@ -36,7 +36,7 @@ export type CarSprite2D = {
 	ExhaustAnchorX: number, -- normalized [0..1] X of exhaust tip inside Root
 	ExhaustAnchorY: number, -- normalized [0..1] Y of exhaust tip inside Root
 	SetPose: (self: CarSprite2D, pitchDeg: number, wheelSpinRad: number, bobPx: number?) -> (),
-	SetEffects: (self: CarSprite2D, wheelspin: number, backfire: boolean, nosActive: boolean, braking: boolean, nightMode: boolean?) -> (),
+	SetEffects: (self: CarSprite2D, wheelspin: number, backfire: boolean, nosActive: boolean, braking: boolean, nightMode: boolean?, boostRatio: number?, shiftFlash: boolean?) -> (),
 	Destroy: (self: CarSprite2D) -> (),
 }
 
@@ -974,6 +974,17 @@ function PixelCar2D.Build(config: CarVisualConfig, parent: Instance): CarSprite2
 	makeFlameLayer(nosFlameRoot, 1.0, 0.5, 0.78, 0.82, Color3.fromRGB(55, 195, 255), 12)
 	makeFlameLayer(nosFlameRoot, 1.0, 0.5, 0.44, 0.54, Color3.fromRGB(230, 252, 255), 13)
 
+	-- Subtle front intercooler / hood turbo spool glow + boost purge flash!
+	local turboGlow = Instance.new("Frame")
+	turboGlow.Name = "TurboSpoolGlow"
+	turboGlow.BorderSizePixel = 0
+	turboGlow.BackgroundColor3 = Color3.fromRGB(255, 130, 42)
+	turboGlow.BackgroundTransparency = 1
+	turboGlow.Position = UDim2.fromScale((spec.FrontAxleX + 4) / GRID_W, (GROUND_Y - 7.5) / GRID_H)
+	turboGlow.Size = UDim2.fromScale(5.5 / GRID_W, 3.2 / GRID_H)
+	turboGlow.ZIndex = 13
+	turboGlow.Parent = bodyPivot
+
 	local function applyNightLighting(isNight: boolean)
 		headBeam1.BackgroundTransparency = if isNight then 0.72 else 0.92
 		headBeam2.BackgroundTransparency = if isNight then 0.84 else 0.96
@@ -1008,7 +1019,7 @@ function PixelCar2D.Build(config: CarVisualConfig, parent: Instance): CarSprite2
 			end
 		end,
 
-		SetEffects = function(_self: CarSprite2D, _wheelspin: number, backfire: boolean, nosActive: boolean, braking: boolean, nightMode: boolean?)
+		SetEffects = function(_self: CarSprite2D, _wheelspin: number, backfire: boolean, nosActive: boolean, braking: boolean, nightMode: boolean?, boostRatio: number?, shiftFlash: boolean?)
 			if nightMode ~= nil then
 				applyNightLighting(nightMode)
 			end
@@ -1019,6 +1030,18 @@ function PixelCar2D.Build(config: CarVisualConfig, parent: Instance): CarSprite2
 			else
 				tailLight.BackgroundColor3 = Color3.fromRGB(180, 26, 32)
 				brakeGlow.BackgroundTransparency = 1
+			end
+
+			local bRatio = math.clamp(boostRatio or 0, 0, 1)
+			if shiftFlash then
+				turboGlow.BackgroundColor3 = Color3.fromRGB(185, 244, 255)
+				turboGlow.BackgroundTransparency = 0.22
+			elseif bRatio > 0.35 then
+				local heat = (bRatio - 0.35) / 0.65
+				turboGlow.BackgroundColor3 = Color3.fromRGB(255, math.floor(175 - heat * 90), math.floor(70 - heat * 45))
+				turboGlow.BackgroundTransparency = 0.92 - heat * 0.52
+			else
+				turboGlow.BackgroundTransparency = 1
 			end
 
 			local showBackfire = backfire and not nosActive

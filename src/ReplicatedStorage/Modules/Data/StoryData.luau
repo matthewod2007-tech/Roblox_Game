@@ -683,6 +683,381 @@ StoryData.CHAPTERS = {
 	},
 }
 
+-- Story Branching Choice Points (2 per Chapter = 10 total)
+-- Each Choice offers meaningful dialogue flavor, Cash/Rep/Collectible rewards, or Risky Stakes!
+StoryData.CHOICES = {
+	{
+		Id = "choice_ch1_mid",
+		ChapterIndex = 1,
+		TriggerEventId = "ch1_e3",
+		Speaker = "Wrench",
+		Prompt = "Frostbite scouts are watching from the overpass. How do you want to play this run?",
+		Options = {
+			{
+				Id = "opt_ch1_mid_cash",
+				Label = "TAKE SIDE BET (+$600)",
+				Description = "Pocket a quick street side-wager before launching.",
+				RewardFlavor = "CASH",
+				BonusCash = 600,
+				FollowUpLine = "Smart—cash buys cams and slicks. Let's cash in!",
+			},
+			{
+				Id = "opt_ch1_mid_rep",
+				Label = "CALL OUT SVEN (+80 REP)",
+				Description = "Send a bold challenge up the mountain for crew respect.",
+				RewardFlavor = "REP",
+				BonusRep = 80,
+				FollowUpLine = "Bold move! Word just hit Frostbite HQ—now back it up on the strip!",
+			},
+		},
+	},
+	{
+		Id = "choice_ch1_boss",
+		ChapterIndex = 1,
+		TriggerEventId = "ch1_e6",
+		Speaker = "Sven",
+		Prompt = "You want my Frostbite WRX pink slip? Name your terms before we stage.",
+		Options = {
+			{
+				Id = "opt_ch1_boss_stakes",
+				Label = "HIGH STAKES (+50% BOSS CASH)",
+				Description = "Raise the first-clear prize purse by 50% if you defeat Sven!",
+				RewardFlavor = "RISK_STAKES",
+				RiskCashMult = 1.50,
+				FollowUpLine = "Hah! Cold nerves on icy asphalt—I respect it. Double the pot!",
+			},
+			{
+				Id = "opt_ch1_boss_honor",
+				Label = "RACE FOR HONOR (CREST + REP)",
+				Description = "Earn +100 REP & unlock the Frostbite Alpine Crest collectible.",
+				RewardFlavor = "COSMETIC",
+				BonusRep = 100,
+				UnlockCollectibleId = "col_frostbite_crest",
+				FollowUpLine = "Pure driving, no gimmicks. Take our Frostbite Crest—show me what you've got!",
+			},
+		},
+	},
+	{
+		Id = "choice_ch2_mid",
+		ChapterIndex = 2,
+		TriggerEventId = "ch2_e3",
+		Speaker = "Mina",
+		Prompt = "Dockside crew offered to sponsor our tire warmers—or we can run independent.",
+		Options = {
+			{
+				Id = "opt_ch2_mid_cash",
+				Label = "ACCEPT SPONSOR (+$1,200)",
+				Description = "Take the Harbor tuner grant immediately.",
+				RewardFlavor = "CASH",
+				BonusCash = 1200,
+				FollowUpLine = "Funding secured! Spend it wisely before the rain gets heavier.",
+			},
+			{
+				Id = "opt_ch2_mid_rep",
+				Label = "STAY INDEPENDENT (+120 REP)",
+				Description = "Turn down the strings and build pure street credibility.",
+				RewardFlavor = "REP",
+				BonusRep = 120,
+				FollowUpLine = "No strings attached. The whole docks just heard your name!",
+			},
+		},
+	},
+	{
+		Id = "choice_ch2_boss",
+		ChapterIndex = 2,
+		TriggerEventId = "ch2_e6",
+		Speaker = "Kenji",
+		Prompt = "Rain is pouring on the piers. Play it safe or raise the harbor wager?",
+		Options = {
+			{
+				Id = "opt_ch2_boss_stakes",
+				Label = "HARBOR WAGER (+50% BOSS CASH)",
+				Description = "Boost first-clear boss payout by 50% in the wet!",
+				RewardFlavor = "RISK_STAKES",
+				RiskCashMult = 1.50,
+				FollowUpLine = "Fearless in the rain! Winner takes the whole dockside pot.",
+			},
+			{
+				Id = "opt_ch2_boss_token",
+				Label = "DRIFTER'S PACT (TOKEN + REP)",
+				Description = "Earn +140 REP & unlock the Dockside Harbor Token collectible.",
+				RewardFlavor = "COSMETIC",
+				BonusRep = 140,
+				UnlockCollectibleId = "col_dockside_token",
+				FollowUpLine = "You drive with soul. Keep this Dockside Token—see you at the lights.",
+			},
+		},
+	},
+	{
+		Id = "choice_ch3_mid",
+		ChapterIndex = 3,
+		TriggerEventId = "ch3_e3",
+		Speaker = "Mina",
+		Prompt = "Tokyo midnight underground stream is live! Hype the crowd or lock in quietly?",
+		Options = {
+			{
+				Id = "opt_ch3_mid_cash",
+				Label = "STREAM BOUNTY (+$2,200)",
+				Description = "Collect live viewer bounty cash right now.",
+				RewardFlavor = "CASH",
+				BonusCash = 2200,
+				FollowUpLine = "Chat just funded our next turbo upgrade! Light up the expressway!",
+			},
+			{
+				Id = "opt_ch3_mid_rep",
+				Label = "MIDNIGHT MYTH (+180 REP)",
+				Description = "Stay masked and let your trap speed speak for itself.",
+				RewardFlavor = "REP",
+				BonusRep = 180,
+				FollowUpLine = "The Wangan whispers love a phantom. Let's fly.",
+			},
+		},
+	},
+	{
+		Id = "choice_ch3_boss",
+		ChapterIndex = 3,
+		TriggerEventId = "ch3_e6",
+		Speaker = "Sara",
+		Prompt = "Neon lights, twin turbos, zero mercy. What are we really racing for tonight?",
+		Options = {
+			{
+				Id = "opt_ch3_boss_stakes",
+				Label = "MIDNIGHT POT (+50% BOSS CASH)",
+				Description = "Add a +50% high-stakes purse to Sara's boss payout!",
+				RewardFlavor = "RISK_STAKES",
+				RiskCashMult = 1.50,
+				FollowUpLine = "Now that gets my pulse up! Don't blink past 180 MPH.",
+			},
+			{
+				Id = "opt_ch3_boss_tag",
+				Label = "WANGAN LEGEND (TAG + REP)",
+				Description = "Earn +200 REP & unlock the Wangan Neon Tag collectible.",
+				RewardFlavor = "COSMETIC",
+				BonusRep = 200,
+				UnlockCollectibleId = "col_wangan_neon_tag",
+				FollowUpLine = "Take my Neon Tag—only true Wangan royalty earns one.",
+			},
+		},
+	},
+	{
+		Id = "choice_ch4_mid",
+		ChapterIndex = 4,
+		TriggerEventId = "ch4_e3",
+		Speaker = "Wrench",
+		Prompt = "Iron Horse muscle crews are trash-talking our build on the bridge.",
+		Options = {
+			{
+				Id = "opt_ch4_mid_cash",
+				Label = "GRUDGE BET (+$3,500)",
+				Description = "Take their grudge money right on the staging lanes.",
+				RewardFlavor = "CASH",
+				BonusCash = 3500,
+				FollowUpLine = "Easy money—nothing talks louder than taillights!",
+			},
+			{
+				Id = "opt_ch4_mid_rep",
+				Label = "EARN THEIR RESPECT (+250 REP)",
+				Description = "Shake hands and settle it strictly on the Christmas tree.",
+				RewardFlavor = "REP",
+				BonusRep = 250,
+				FollowUpLine = "Class act. Even Big Vic's crew is nodding.",
+			},
+		},
+	},
+	{
+		Id = "choice_ch4_boss",
+		ChapterIndex = 4,
+		TriggerEventId = "ch4_e6",
+		Speaker = "BigVic",
+		Prompt = "Supercharged Hemi thunder on the Coastal Bridge! Want extra stakes, kid?",
+		Options = {
+			{
+				Id = "opt_ch4_boss_stakes",
+				Label = "ALL-IN BRIDGE (+50% BOSS CASH)",
+				Description = "Boost Big Vic's first-clear cash purse by 50%!",
+				RewardFlavor = "RISK_STAKES",
+				RiskCashMult = 1.50,
+				FollowUpLine = "HA! That's the grit I like! Let the V8s roar!",
+			},
+			{
+				Id = "opt_ch4_boss_buckle",
+				Label = "IRON CODE (BUCKLE + REP)",
+				Description = "Earn +280 REP & unlock the Iron Horse Belt Buckle collectible.",
+				RewardFlavor = "COSMETIC",
+				BonusRep = 280,
+				UnlockCollectibleId = "col_ironhorse_buckle",
+				FollowUpLine = "Here's an Iron Horse Buckle—earn the right to wear it!",
+			},
+		},
+	},
+	{
+		Id = "choice_ch5_mid",
+		ChapterIndex = 5,
+		TriggerEventId = "ch5_e4",
+		Speaker = "Mina",
+		Prompt = "Bonneville Salt Flats—one full mile at hypercar velocity. Final prep call?",
+		Options = {
+			{
+				Id = "opt_ch5_mid_cash",
+				Label = "APEX TELEMETRY GRANT (+$6,000)",
+				Description = "Sell our aero data to the Pro Dragway lab for instant cash.",
+				RewardFlavor = "CASH",
+				BonusCash = 6000,
+				FollowUpLine = "Six grand wired! Time to break the sound barrier on the salt.",
+			},
+			{
+				Id = "opt_ch5_mid_rep",
+				Label = "KEEP SECRETS IN-HOUSE (+350 REP)",
+				Description = "Guard Wrench's tune and cement our crew's legacy.",
+				RewardFlavor = "REP",
+				BonusRep = 350,
+				FollowUpLine = "Wrench is grinning ear to ear. Let's make history!",
+			},
+		},
+	},
+	{
+		Id = "choice_ch5_boss",
+		ChapterIndex = 5,
+		TriggerEventId = "ch5_e7",
+		Speaker = "Rex",
+		Prompt = "The Apex Crown and my Sovereign-X on the line. How will you claim the throne?",
+		Options = {
+			{
+				Id = "opt_ch5_boss_stakes",
+				Label = "APEX JACKPOT (+50% FINALE CASH)",
+				Description = "Boost the Grand Finale first-clear purse by 50%!",
+				RewardFlavor = "RISK_STAKES",
+				RiskCashMult = 1.50,
+				FollowUpLine = "A champion's wager. Stage your car—history watches now.",
+			},
+			{
+				Id = "opt_ch5_boss_signet",
+				Label = "SOVEREIGN OATH (SIGNET + REP)",
+				Description = "Earn +500 REP & unlock the Sovereign Apex Signet collectible.",
+				RewardFlavor = "COSMETIC",
+				BonusRep = 500,
+				UnlockCollectibleId = "col_sovereign_signet",
+				FollowUpLine = "Accept the Sovereign Signet. Show the world why you belong at the Apex!",
+			},
+		},
+	},
+}
+
+-- Hidden Story Collectibles (12 total: 7 secret race feats + 5 iconic chapter choices)
+StoryData.COLLECTIBLES = {
+	{
+		Id = "col_hair_trigger",
+		Name = "Hair-Trigger Reflex",
+		Category = "SECRET FEAT",
+		Hint = "Cut a razor-sharp <= 0.050s Reaction Time in any Story win.",
+		BadgeColor = { 85, 245, 165 },
+	},
+	{
+		Id = "col_shift_savant",
+		Name = "Shift Savant",
+		Category = "SECRET FEAT",
+		Hint = "Land 4 or more Perfect Shifts in a single Story victory.",
+		BadgeColor = { 105, 205, 255 },
+	},
+	{
+		Id = "col_200_mph",
+		Name = "200 MPH Club Patch",
+		Category = "SECRET FEAT",
+		Hint = "Break 200 MPH trap speed during a Story race.",
+		BadgeColor = { 255, 145, 75 },
+	},
+	{
+		Id = "col_sub_nine",
+		Name = "Sub-9 Second Ticket",
+		Category = "SECRET FEAT",
+		Hint = "Run a <= 9.000s 1/4-mile pass in Story Mode.",
+		BadgeColor = { 255, 85, 195 },
+	},
+	{
+		Id = "col_rain_master",
+		Name = "Rain Master Emblem",
+		Category = "SECRET FEAT",
+		Hint = "Win on Harbor Docks with a <= 1.85s 60-foot launch.",
+		BadgeColor = { 90, 175, 255 },
+	},
+	{
+		Id = "col_clean_sweep",
+		Name = "Untouchable Challenger",
+		Category = "SECRET FEAT",
+		Hint = "Sweep any Chapter Boss 2-0 in a Best-of-3 series.",
+		BadgeColor = { 255, 215, 65 },
+	},
+	{
+		Id = "col_apex_legend",
+		Name = "Apex Street Legend",
+		Category = "CAMPAIGN",
+		Hint = "Defeat Rex Aurelius to clear all 5 Story Chapters.",
+		BadgeColor = { 255, 232, 95 },
+	},
+	{
+		Id = "col_frostbite_crest",
+		Name = "Frostbite Alpine Crest",
+		Category = "STORY CHOICE",
+		Hint = "Choose Honor during Chapter 1's showdown with Sven.",
+		BadgeColor = { 120, 205, 255 },
+	},
+	{
+		Id = "col_dockside_token",
+		Name = "Dockside Harbor Token",
+		Category = "STORY CHOICE",
+		Hint = "Forge the Drifter's Pact with Kenji in Chapter 2.",
+		BadgeColor = { 165, 95, 245 },
+	},
+	{
+		Id = "col_wangan_neon_tag",
+		Name = "Wangan Neon Tag",
+		Category = "STORY CHOICE",
+		Hint = "Accept Sara's Wangan Legend challenge in Chapter 3.",
+		BadgeColor = { 255, 85, 195 },
+	},
+	{
+		Id = "col_ironhorse_buckle",
+		Name = "Iron Horse Belt Buckle",
+		Category = "STORY CHOICE",
+		Hint = "Uphold the Iron Code against Big Vic in Chapter 4.",
+		BadgeColor = { 245, 125, 45 },
+	},
+	{
+		Id = "col_sovereign_signet",
+		Name = "Sovereign Apex Signet",
+		Category = "STORY CHOICE",
+		Hint = "Swear the Sovereign Oath with Rex Aurelius in Chapter 5.",
+		BadgeColor = { 255, 215, 65 },
+	},
+}
+
+function StoryData.GetChoiceForEvent(eventId: string): any?
+	for _, ch in ipairs(StoryData.CHOICES) do
+		if ch.TriggerEventId == eventId then
+			return ch
+		end
+	end
+	return nil
+end
+
+function StoryData.FindChoiceById(choiceId: string): any?
+	for _, ch in ipairs(StoryData.CHOICES) do
+		if ch.Id == choiceId then
+			return ch
+		end
+	end
+	return nil
+end
+
+function StoryData.FindCollectibleById(colId: string): any?
+	for _, col in ipairs(StoryData.COLLECTIBLES) do
+		if col.Id == colId then
+			return col
+		end
+	end
+	return nil
+end
+
 function StoryData.GetSpeaker(speakerKey: string): any
 	return StoryData.SPEAKERS[speakerKey] or StoryData.SPEAKERS.Mina
 end

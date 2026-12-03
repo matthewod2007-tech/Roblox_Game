@@ -1,7 +1,7 @@
 --!strict
 -- Data/PvPData.luau
 -- Shared Online PvP configuration: ELO ranks, wager tiers, Quick Play matchmaking windows,
--- synced Christmas tree timings, and ELO rating math.
+-- provisional ELO protection (first 10 matches), Quick Rematch timers, and ELO rating math.
 
 local PvPData = {}
 
@@ -21,10 +21,16 @@ PvPData.CONFIG = {
 	PostFirstFinishTimeoutSec = 14.0,
 	MaxMatchDurationSec = 45.0,
 	ChallengeExpireSec = 30,
+	RematchOfferSec = 15,
 	TelemetryRateHz = 20,
 	MinELO = 100,
 	DefaultELO = 1000,
 	KFactor = 32,
+	ProvisionalMatchCount = 10,
+	ProvisionalKFactor = 64,
+	ProvisionalMaxLoss = 10,
+	ProvisionalVeteranEloCap = 1300,
+	ProvisionalGuardDurationSec = 12,
 	FriendMaxEloMatchesPerHour = 5,
 }
 
@@ -68,21 +74,50 @@ function PvPData.GetRankForELO(elo: number): { Id: string, Name: string, MinELO:
 	}
 end
 
--- Returns (winnerDelta, loserDelta) where loserDelta is negative (or 0 on draw)
-function PvPData.ComputeEloDelta(winnerElo: number, loserElo: number, isDraw: boolean?): (number, number)
+-- Returns (winnerDelta, loserDelta) where loserDelta is negative (or 0 on draw).
+-- Provisional players (first 10 matches) use higher K-factor (K=64) and capped max ELO loss (-10).
+function PvPData.ComputeEloDelta(
+	winnerElo: number,
+	loserElo: number,
+	isDraw: boolean?,
+	winnerProvisional: boolean?,
+	loserProvisional: boolean?
+): (number, number)
 	local wElo = math.max(PvPData.CONFIG.MinELO, winnerElo or PvPData.CONFIG.DefaultELO)
 	local lElo = math.max(PvPData.CONFIG.MinELO, loserElo or PvPData.CONFIG.DefaultELO)
 	local expectedW = 1 / (1 + 10 ^ ((lElo - wElo) / 400))
-	local k = PvPData.CONFIG.KFactor
+	local expectedL = 1 - expectedW
+	local kW = if winnerProvisional then PvPData.CONFIG.ProvisionalKFactor else PvPData.CONFIG.KFactor
+	local kL = if loserProvisional then PvPData.CONFIG.ProvisionalKFactor else PvPData.CONFIG.KFactor
 
 	if isDraw then
-		local deltaW = math.floor(k * (0.5 - expectedW) + 0.5)
-		return deltaW, -deltaW
+		local deltaW = math.floor(kW * (0.5 - expectedW) + 0.5)
+		local deltaL = math.floor(kL * (0.5 - expectedL) + 0.5)
+		if winnerProvisional and deltaW < -PvPData.CONFIG.ProvisionalMaxLoss then
+			deltaW = -PvPData.CONFIG.ProvisionalMaxLoss
+		end
+		if loserProvisional and deltaL < -PvPData.CONFIG.ProvisionalMaxLoss then
+			deltaL = -PvPData.CONFIG.ProvisionalMaxLoss
+		end
+		return deltaW, deltaL
 	end
 
-	local gain = math.max(8, math.floor(k * (1 - expectedW) + 0.5))
-	local loss = math.max(6, math.floor(k * expectedW + 0.5))
-	return gain, -loss
+	local gain = math.max(8, math.floor(kW * (1 - expectedW) + 0.5))
+	local rawLoss = math.max(6, math.floor(kL * expectedL + 0.5))
+	local cappedLoss = if loserProvisional then math.min(rawLoss, PvPData.CONFIG.ProvisionalMaxLoss) else rawLoss
+	return gain, -cappedLoss
+end
+
+-- Estimates queue wait time in seconds based on live server & queue population
+function PvPData.EstimateWaitSec(onlineCount: number, queueCount: number, elapsedSec: number?): number
+	if onlineCount <= 1 then
+		return 0 -- Solo server -> Practice Rival immediately available
+	end
+	if queueCount >= 2 then
+		return math.max(2, 6 - math.min(4, math.floor(elapsedSec or 0)))
+	end
+	local base = if onlineCount >= 8 then 10 elseif onlineCount >= 4 then 15 else 22
+	return math.max(4, base - math.floor((elapsedSec or 0) * 0.5))
 end
 
 return PvPData

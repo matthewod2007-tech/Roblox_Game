@@ -20,7 +20,7 @@ local PvPData = GameConfig.PVP
 
 local PvPUI = {}
 
-export type PvPTab = "QUICK_PLAY" | "FRIENDS" | "LOBBY"
+export type PvPTab = "QUICK_PLAY" | "FRIENDS" | "LOBBY" | "SPECTATE" | "TOURNEY"
 
 export type PvPCallbacks = {
 	OnBack: () -> (),
@@ -33,6 +33,9 @@ export type PvPCallbacks = {
 	OnCancelChallenge: (challengeId: string) -> (),
 	OnJoinFriendServer: (placeId: number, gameId: string) -> (),
 	OnOpenLeaderboard: (() -> ())?,
+	OnRefreshSpectate: (() -> ())?,
+	OnJoinSpectate: ((matchId: string) -> ())?,
+	OnTourneyAction: ((action: string, opts: any?) -> ())?,
 }
 
 local function stroke(parent: Instance, color: Color3, thickness: number?)
@@ -313,21 +316,27 @@ function PvPUI.Create(playerGui: PlayerGui, callbacks: PvPCallbacks)
 	local tabDefs: { { Id: PvPTab, Label: string } } = {
 		{ Id = "QUICK_PLAY", Label = "QUICK PLAY" },
 		{ Id = "FRIENDS", Label = "FRIENDS" },
-		{ Id = "LOBBY", Label = "SERVER LOBBY" },
+		{ Id = "LOBBY", Label = "LOBBY" },
+		{ Id = "SPECTATE", Label = "SPECTATE" },
+		{ Id = "TOURNEY", Label = "TOURNEY" },
 	}
+	local activeMatchesList: { any } = {}
+	local activeTourneyState: any = nil
+	local selectedTourneySize = 4
+	local selectedTourneyBuyIn = 0
 	local renderBody: () -> ()
 
 	for i, td in ipairs(tabDefs) do
 		local tb = Instance.new("TextButton")
 		tb.Name = "Tab_" .. td.Id
-		tb.Size = UDim2.new(0.324, 0, 1, 0)
-		tb.Position = UDim2.new((i - 1) * 0.338, 0, 0, 0)
+		tb.Size = UDim2.new(0.192, 0, 1, 0)
+		tb.Position = UDim2.new((i - 1) * 0.202, 0, 0, 0)
 		tb.BackgroundColor3 = Color3.fromRGB(24, 32, 50)
 		tb.BorderSizePixel = 0
 		tb.Font = Enum.Font.GothamBlack
 		tb.Text = td.Label
 		tb.TextColor3 = Color3.fromRGB(190, 205, 232)
-		tb.TextSize = 12
+		tb.TextSize = 11
 		tb.Selectable = true
 		tb.ZIndex = 14
 		tb.Parent = tabBar
@@ -337,7 +346,13 @@ function PvPUI.Create(playerGui: PlayerGui, callbacks: PvPCallbacks)
 		tb.Activated:Connect(function()
 			SoundController.PlayMenuClick(false)
 			activeTab = td.Id
-			callbacks.OnRefreshLobby()
+			if td.Id == "SPECTATE" and callbacks.OnRefreshSpectate then
+				callbacks.OnRefreshSpectate()
+			elseif td.Id == "TOURNEY" and callbacks.OnTourneyAction then
+				callbacks.OnTourneyAction("GET_STATE", nil)
+			else
+				callbacks.OnRefreshLobby()
+			end
 			renderBody()
 		end)
 	end
@@ -829,21 +844,37 @@ function PvPUI.Create(playerGui: PlayerGui, callbacks: PvPCallbacks)
 		statusSub.Font = Enum.Font.Code
 		statusSub.TextXAlignment = Enum.TextXAlignment.Left
 		statusSub.TextWrapped = true
+		local myPvP = lobbyState.MyPvP or {}
+		local estWait = tonumber(queueState.EstimatedWaitSec)
+		local estStr = if onlineCnt <= 1
+			then "SOLO"
+			elseif estWait and estWait > 0 then string.format("~%ds", math.floor(estWait))
+			else "~10s"
+		local provTag = if myPvP.IsProvisional
+			then string.format("  •  PROVISIONAL %d/%d", math.floor(myPvP.ProvisionalMatches or 0), math.floor(myPvP.ProvisionalTotal or 10))
+			else ""
 		if queueState.InQueue then
 			local rw = tonumber(queueState.RatingWindow) or 120
 			local winStr = if rw >= 5000 then "ANY CLASS" else ("±" .. tostring(rw) .. " RATING")
+			local clsStr = tostring(queueState.ClassLetter or myPvP.ClassLetter or "?")
 			statusSub.Text = string.format(
-				"SERVER: %d ONLINE  •  %d IN QUEUE  •  WINDOW: %s  •  WAGER: %s",
-				onlineCnt,
+				"CLASS [%s]  •  %d IN QUEUE  •  EST WAIT: %s  •  WINDOW: %s  •  WAGER: %s%s",
+				clsStr,
 				qCnt,
+				estStr,
 				winStr,
-				if selectedWager > 0 then formatMoney(selectedWager) else "FREE"
+				if selectedWager > 0 then formatMoney(selectedWager) else "FREE",
+				provTag
 			)
 		else
+			local clsStr = tostring(myPvP.ClassLetter or "D")
 			statusSub.Text = string.format(
-				"SERVER: %d RACERS ONLINE  •  %d IN QUEUE\nAuto-matches players by Car Rating, ELO & Wager with a server-synced Christmas Tree!",
+				"SERVER: %d ONLINE  •  %d IN QUEUE  •  EST WAIT: %s  •  MATCHING CLASS [%s]%s\nAuto-matches players by Car Rating, ELO & Wager with a server-synced Christmas Tree!",
 				onlineCnt,
-				qCnt
+				qCnt,
+				estStr,
+				clsStr,
+				provTag
 			)
 		end
 		statusSub.TextColor3 = Color3.fromRGB(205, 222, 248)
@@ -1195,9 +1226,13 @@ function PvPUI.Create(playerGui: PlayerGui, callbacks: PvPCallbacks)
 				local badge = if incCount > 0 then string.format(" (%d!)", incCount) elseif friendSrvCount > 0 then string.format(" (%d)", friendSrvCount) else ""
 				tb.Text = "FRIENDS" .. badge
 			elseif td.Id == "LOBBY" then
-				tb.Text = string.format("SERVER LOBBY (%d)", srvCount)
+				tb.Text = string.format("LOBBY (%d)", srvCount)
+			elseif td.Id == "SPECTATE" then
+				tb.Text = string.format("SPECTATE (%d)", #activeMatchesList)
+			elseif td.Id == "TOURNEY" then
+				tb.Text = if activeTourneyState then "TOURNEY *" else "TOURNEY"
 			else
-				tb.Text = if queueState.InQueue then "QUICK PLAY (LIVE)" else "QUICK PLAY"
+				tb.Text = if queueState.InQueue then "QUICK (LIVE)" else "QUICK PLAY"
 			end
 		end
 
@@ -1206,6 +1241,328 @@ function PvPUI.Create(playerGui: PlayerGui, callbacks: PvPCallbacks)
 			renderQuickPlayTab()
 		elseif activeTab == "FRIENDS" then
 			renderFriendsTab()
+		elseif activeTab == "SPECTATE" then
+			local order = 1
+			local refBtn = Instance.new("TextButton")
+			refBtn.LayoutOrder = order
+			order += 1
+			refBtn.Size = UDim2.new(1, 0, 0, 44)
+			refBtn.BackgroundColor3 = Color3.fromRGB(36, 52, 82)
+			refBtn.Font = Enum.Font.GothamBlack
+			refBtn.Text = "REFRESH LIVE MATCHES (" .. tostring(#activeMatchesList) .. " ACTIVE)"
+			refBtn.TextColor3 = Color3.fromRGB(145, 220, 255)
+			refBtn.TextSize = 12
+			refBtn.ZIndex = 15
+			refBtn.Parent = bodyScroll
+			refBtn.Activated:Connect(function()
+				if callbacks.OnRefreshSpectate then
+					callbacks.OnRefreshSpectate()
+				end
+			end)
+
+			if #activeMatchesList == 0 then
+				local empty = Instance.new("TextLabel")
+				empty.LayoutOrder = order
+				empty.Size = UDim2.new(1, 0, 0, 56)
+				empty.BackgroundColor3 = Color3.fromRGB(18, 24, 38)
+				empty.Font = Enum.Font.Code
+				empty.TextWrapped = true
+				empty.Text = "No live PvP matches running on this server right now.\nStart a Quick Play race or PvP Tournament to go live!"
+				empty.TextColor3 = Color3.fromRGB(155, 172, 204)
+				empty.TextSize = 11
+				empty.ZIndex = 15
+				empty.Parent = bodyScroll
+			else
+				for _, m in ipairs(activeMatchesList) do
+					local card = Instance.new("Frame")
+					card.LayoutOrder = order
+					order += 1
+					card.Size = UDim2.new(1, 0, 0, 74)
+					card.BackgroundColor3 = Color3.fromRGB(20, 28, 46)
+					card.ZIndex = 15
+					card.Parent = bodyScroll
+					stroke(card, Color3.fromRGB(92, 185, 255), 1.5)
+
+					local title = Instance.new("TextLabel")
+					title.Size = UDim2.new(0.70, 0, 0, 24)
+					title.Position = UDim2.fromOffset(10, 6)
+					title.BackgroundTransparency = 1
+					title.Font = Enum.Font.GothamBlack
+					title.TextXAlignment = Enum.TextXAlignment.Left
+					title.TextTruncate = Enum.TextTruncate.AtEnd
+					title.Text = string.format("%s vs %s", tostring(m.SlotA.DisplayName), tostring(m.SlotB.DisplayName))
+					title.TextColor3 = Color3.fromRGB(255, 228, 105)
+					title.TextSize = 13
+					title.ZIndex = 16
+					title.Parent = card
+
+					local sub = Instance.new("TextLabel")
+					sub.Size = UDim2.new(0.70, 0, 0, 36)
+					sub.Position = UDim2.fromOffset(10, 30)
+					sub.BackgroundTransparency = 1
+					sub.Font = Enum.Font.Code
+					sub.TextXAlignment = Enum.TextXAlignment.Left
+					sub.TextWrapped = true
+					local trk = GameConfig.GetTrackById(m.TrackId)
+					sub.Text = string.format(
+						"%s • %s • %s\nWAGER: %s • VIEWERS: %d",
+						string.upper(trk.ShortName or trk.Name),
+						tostring(m.DistanceName),
+						tostring(m.Phase),
+						if (m.Wager or 0) > 0 then formatMoney(m.Wager) else "FREE",
+						tonumber(m.SpectatorCount) or 0
+					)
+					sub.TextColor3 = Color3.fromRGB(185, 210, 242)
+					sub.TextSize = 10
+					sub.ZIndex = 16
+					sub.Parent = card
+
+					local watchBtn = Instance.new("TextButton")
+					watchBtn.AnchorPoint = Vector2.new(1, 0.5)
+					watchBtn.Size = UDim2.new(0.26, 0, 0, 46)
+					watchBtn.Position = UDim2.new(1, -8, 0.5, 0)
+					watchBtn.BackgroundColor3 = Color3.fromRGB(48, 178, 105)
+					watchBtn.Font = Enum.Font.GothamBlack
+					watchBtn.Text = "WATCH\nLIVE"
+					watchBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+					watchBtn.TextSize = 11
+					watchBtn.ZIndex = 16
+					watchBtn.Parent = card
+					watchBtn.Activated:Connect(function()
+						if callbacks.OnJoinSpectate then
+							callbacks.OnJoinSpectate(tostring(m.MatchId))
+						end
+					end)
+				end
+			end
+		elseif activeTab == "TOURNEY" then
+			local order = 1
+			local t = activeTourneyState
+			if not t then
+				-- Create Server PvP Tournament Lobby UI
+				local info = Instance.new("TextLabel")
+				info.LayoutOrder = order
+				order += 1
+				info.Size = UDim2.new(1, 0, 0, 44)
+				info.BackgroundColor3 = Color3.fromRGB(20, 28, 46)
+				info.Font = Enum.Font.Code
+				info.TextWrapped = true
+				info.Text = "HOST A MULTIPLAYER PVP KNOCKOUT TOURNAMENT!\n4 or 8 players • Escrowed buy-in pool • AI backfills open seats after 45s."
+				info.TextColor3 = Color3.fromRGB(190, 220, 255)
+				info.TextSize = 11
+				info.ZIndex = 15
+				info.Parent = bodyScroll
+
+				-- Bracket Size Row (4P / 8P)
+				local sizeRow = Instance.new("Frame")
+				sizeRow.LayoutOrder = order
+				order += 1
+				sizeRow.Size = UDim2.new(1, 0, 0, 44)
+				sizeRow.BackgroundTransparency = 1
+				sizeRow.ZIndex = 15
+				sizeRow.Parent = bodyScroll
+				for idx, sz in ipairs({ 4, 8 }) do
+					local sb = Instance.new("TextButton")
+					sb.Size = UDim2.new(0.49, 0, 1, 0)
+					sb.Position = UDim2.new((idx - 1) * 0.51, 0, 0, 0)
+					sb.BackgroundColor3 = if selectedTourneySize == sz then Color3.fromRGB(245, 185, 45) else Color3.fromRGB(28, 36, 56)
+					sb.Font = Enum.Font.GothamBlack
+					sb.Text = string.format("%d-PLAYER BRACKET", sz)
+					sb.TextColor3 = if selectedTourneySize == sz then Color3.fromRGB(16, 18, 26) else Color3.fromRGB(200, 215, 240)
+					sb.TextSize = 12
+					sb.ZIndex = 16
+					sb.Parent = sizeRow
+					sb.Activated:Connect(function()
+						selectedTourneySize = sz
+						renderBody()
+					end)
+				end
+
+				-- Buy-In Row ($0 / $500 / $1,000 / $2,500 / $5,000)
+				local buyRow = Instance.new("Frame")
+				buyRow.LayoutOrder = order
+				order += 1
+				buyRow.Size = UDim2.new(1, 0, 0, 44)
+				buyRow.BackgroundTransparency = 1
+				buyRow.ZIndex = 15
+				buyRow.Parent = bodyScroll
+				local buyIns = { 0, 500, 1000, 2500, 5000 }
+				for idx, bi in ipairs(buyIns) do
+					local bb = Instance.new("TextButton")
+					bb.Size = UDim2.new(0.19, 0, 1, 0)
+					bb.Position = UDim2.new((idx - 1) * 0.202, 0, 0, 0)
+					bb.BackgroundColor3 = if selectedTourneyBuyIn == bi then Color3.fromRGB(68, 195, 115) else Color3.fromRGB(28, 36, 56)
+					bb.Font = Enum.Font.GothamBlack
+					bb.Text = if bi == 0 then "FREE" else formatMoney(bi)
+					bb.TextColor3 = if selectedTourneyBuyIn == bi then Color3.fromRGB(16, 18, 26) else Color3.fromRGB(200, 215, 240)
+					bb.TextSize = 10
+					bb.ZIndex = 16
+					bb.Parent = buyRow
+					bb.Activated:Connect(function()
+						selectedTourneyBuyIn = bi
+						renderBody()
+					end)
+				end
+
+				local createBtn = Instance.new("TextButton")
+				createBtn.LayoutOrder = order
+				order += 1
+				createBtn.Size = UDim2.new(1, 0, 0, 48)
+				createBtn.BackgroundColor3 = Color3.fromRGB(48, 178, 95)
+				createBtn.Font = Enum.Font.GothamBlack
+				createBtn.Text = string.format("CREATE %dP PVP TOURNAMENT (%s BUY-IN)", selectedTourneySize, if selectedTourneyBuyIn == 0 then "FREE" else formatMoney(selectedTourneyBuyIn))
+				createBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+				createBtn.TextSize = 13
+				createBtn.ZIndex = 16
+				createBtn.Parent = bodyScroll
+				createBtn.Activated:Connect(function()
+					if callbacks.OnTourneyAction then
+						callbacks.OnTourneyAction("CREATE", {
+							Size = selectedTourneySize,
+							BuyIn = selectedTourneyBuyIn,
+							TrackId = selectedTrackId,
+							DistanceName = selectedDistance,
+						})
+					end
+				end)
+			else
+				-- Active Server PvP Tournament Lobby / Live Bracket
+				local trk = GameConfig.GetTrackById(t.TrackId or "pro_dragway")
+				local hdr = Instance.new("TextLabel")
+				hdr.LayoutOrder = order
+				order += 1
+				hdr.Size = UDim2.new(1, 0, 0, 58)
+				hdr.BackgroundColor3 = Color3.fromRGB(24, 34, 54)
+				hdr.Font = Enum.Font.Code
+				hdr.TextWrapped = true
+				hdr.Text = string.format(
+					"PVP TOURNAMENT (%s) • %dP • %s (%s)\nENTRANTS: %d/%d  |  BUY-IN: %s  |  POOL: %s%s",
+					tostring(t.Status),
+					tonumber(t.Size) or 4,
+					string.upper(trk.ShortName or trk.Name),
+					tostring(t.DistanceName or "1/4 Mile"),
+					#(t.Entrants or {}),
+					tonumber(t.Size) or 4,
+					if (t.BuyIn or 0) > 0 then formatMoney(t.BuyIn) else "FREE",
+					formatMoney(math.max(1500, t.PrizePool or 0)),
+					if t.Status == "LOBBY" then string.format("  |  AUTO-START: %ds", tonumber(t.TimeRemainingSec) or 0) else ""
+				)
+				hdr.TextColor3 = Color3.fromRGB(255, 228, 110)
+				hdr.TextSize = 11
+				hdr.ZIndex = 15
+				hdr.Parent = bodyScroll
+				stroke(hdr, Color3.fromRGB(245, 195, 55), 1.5)
+
+				if t.Status == "LOBBY" then
+					local actRow = Instance.new("Frame")
+					actRow.LayoutOrder = order
+					order += 1
+					actRow.Size = UDim2.new(1, 0, 0, 46)
+					actRow.BackgroundTransparency = 1
+					actRow.ZIndex = 15
+					actRow.Parent = bodyScroll
+
+					local joinBtn = Instance.new("TextButton")
+					joinBtn.Size = UDim2.new(0.32, 0, 1, 0)
+					joinBtn.Position = UDim2.new(0, 0, 0, 0)
+					joinBtn.BackgroundColor3 = Color3.fromRGB(48, 178, 95)
+					joinBtn.Font = Enum.Font.GothamBlack
+					joinBtn.Text = "JOIN LOBBY"
+					joinBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+					joinBtn.TextSize = 11
+					joinBtn.ZIndex = 16
+					joinBtn.Parent = actRow
+					joinBtn.Activated:Connect(function()
+						if callbacks.OnTourneyAction then
+							callbacks.OnTourneyAction("JOIN", nil)
+						end
+					end)
+
+					local startBtn = Instance.new("TextButton")
+					startBtn.Size = UDim2.new(0.34, 0, 1, 0)
+					startBtn.Position = UDim2.new(0.33, 0, 0, 0)
+					startBtn.BackgroundColor3 = Color3.fromRGB(235, 155, 40)
+					startBtn.Font = Enum.Font.GothamBlack
+					startBtn.Text = "START + AI FILL"
+					startBtn.TextColor3 = Color3.fromRGB(16, 18, 26)
+					startBtn.TextSize = 11
+					startBtn.ZIndex = 16
+					startBtn.Parent = actRow
+					startBtn.Activated:Connect(function()
+						if callbacks.OnTourneyAction then
+							callbacks.OnTourneyAction("START_NOW", nil)
+						end
+					end)
+
+					local leaveBtn = Instance.new("TextButton")
+					leaveBtn.Size = UDim2.new(0.31, 0, 1, 0)
+					leaveBtn.Position = UDim2.new(0.69, 0, 0, 0)
+					leaveBtn.BackgroundColor3 = Color3.fromRGB(145, 52, 62)
+					leaveBtn.Font = Enum.Font.GothamBlack
+					leaveBtn.Text = "LEAVE"
+					leaveBtn.TextColor3 = Color3.fromRGB(255, 235, 235)
+					leaveBtn.TextSize = 11
+					leaveBtn.ZIndex = 16
+					leaveBtn.Parent = actRow
+					leaveBtn.Activated:Connect(function()
+						if callbacks.OnTourneyAction then
+							callbacks.OnTourneyAction("LEAVE", nil)
+						end
+					end)
+				end
+
+				if t.Champion then
+					local champLbl = Instance.new("TextLabel")
+					champLbl.LayoutOrder = order
+					order += 1
+					champLbl.Size = UDim2.new(1, 0, 0, 42)
+					champLbl.BackgroundColor3 = Color3.fromRGB(36, 72, 46)
+					champLbl.Font = Enum.Font.GothamBlack
+					champLbl.Text = "CHAMPION: " .. string.upper(tostring(t.Champion.DisplayName or "WINNER"))
+					champLbl.TextColor3 = Color3.fromRGB(255, 232, 95)
+					champLbl.TextSize = 15
+					champLbl.ZIndex = 15
+					champLbl.Parent = bodyScroll
+				end
+
+				-- List entrants or live rounds
+				if t.Status == "LOBBY" then
+					for ei, ent in ipairs(t.Entrants or {}) do
+						local row = Instance.new("TextLabel")
+						row.LayoutOrder = order
+						order += 1
+						row.Size = UDim2.new(1, 0, 0, 28)
+						row.BackgroundColor3 = Color3.fromRGB(18, 24, 38)
+						row.Font = Enum.Font.Code
+						row.TextXAlignment = Enum.TextXAlignment.Left
+						row.Text = string.format("  #%d %s  (Rating %d)", ei, tostring(ent.DisplayName), tonumber(ent.Rating) or 0)
+						row.TextColor3 = Color3.fromRGB(215, 228, 250)
+						row.TextSize = 11
+						row.ZIndex = 15
+						row.Parent = bodyScroll
+					end
+				else
+					for rIdx, rHeats in ipairs(t.Rounds or {}) do
+						for hi, h in ipairs(rHeats) do
+							local hRow = Instance.new("TextLabel")
+							hRow.LayoutOrder = order
+							order += 1
+							hRow.Size = UDim2.new(1, 0, 0, 32)
+							hRow.BackgroundColor3 = Color3.fromRGB(18, 24, 38)
+							hRow.Font = Enum.Font.Code
+							hRow.TextXAlignment = Enum.TextXAlignment.Left
+							local aName = if h.A then tostring(h.A.DisplayName) else "TBD"
+							local bName = if h.B then tostring(h.B.DisplayName) else "TBD"
+							local winTag = if h.Winner then ("  -> WIN: " .. tostring(h.Winner.DisplayName)) else "  (LIVE)"
+							hRow.Text = string.format("  R%d H%d: %s vs %s%s", rIdx, hi, aName, bName, winTag)
+							hRow.TextColor3 = if h.Winner then Color3.fromRGB(115, 248, 165) else Color3.fromRGB(235, 220, 125)
+							hRow.TextSize = 11
+							hRow.ZIndex = 15
+							hRow.Parent = bodyScroll
+						end
+					end
+				end
+			end
 		else
 			renderLobbyTab()
 		end
@@ -1286,6 +1643,20 @@ function PvPUI.Create(playerGui: PlayerGui, callbacks: PvPCallbacks)
 			queueState = state.QueueState
 		end
 		if hubVisible then
+			renderBody()
+		end
+	end
+
+	function api.SetActiveMatches(matches: { any }?)
+		activeMatchesList = if type(matches) == "table" then matches else {}
+		if hubVisible and activeTab == "SPECTATE" then
+			renderBody()
+		end
+	end
+
+	function api.SetTourneyState(tourney: any?)
+		activeTourneyState = tourney
+		if hubVisible and activeTab == "TOURNEY" then
 			renderBody()
 		end
 	end

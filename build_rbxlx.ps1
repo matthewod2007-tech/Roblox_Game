@@ -207,12 +207,15 @@ $remoteDefinitions = @(
     @{ Name = "SellCar";            Class = "RemoteFunction" },
     @{ Name = "UpdateCosmetics";    Class = "RemoteFunction" },
     @{ Name = "UpdateTuning";       Class = "RemoteFunction" },
+    @{ Name = "UpdateSettings";     Class = "RemoteFunction" },
     @{ Name = "SubmitRaceResult";   Class = "RemoteFunction" },
     @{ Name = "StartTournament";    Class = "RemoteFunction" },
     @{ Name = "GetTournamentState"; Class = "RemoteFunction" },
-    @{ Name = "AbandonTournament";  Class = "RemoteFunction" },
+    @{ Name = "AbandonTournament";    Class = "RemoteFunction" },
+    @{ Name = "GetTournamentReplays"; Class = "RemoteFunction" },
     @{ Name = "StartStoryEvent";          Class = "RemoteFunction" },
     @{ Name = "GetStorySeriesState";      Class = "RemoteFunction" },
+    @{ Name = "SubmitStoryChoice";        Class = "RemoteFunction" },
     @{ Name = "GetLiveOpsState";          Class = "RemoteFunction" },
     @{ Name = "ClaimOnboarding";          Class = "RemoteFunction" },
     @{ Name = "ClaimDailyStreak";         Class = "RemoteFunction" },
@@ -233,11 +236,20 @@ $remoteDefinitions = @(
     @{ Name = "PvPCancelChallenge";       Class = "RemoteFunction" },
     @{ Name = "PvPJoinFriendServer";      Class = "RemoteFunction" },
     @{ Name = "PvPStartPracticeMatch";    Class = "RemoteFunction" },
+    @{ Name = "PvPRequestRematch";        Class = "RemoteFunction" },
+    @{ Name = "SubmitGhostReplay";        Class = "RemoteFunction" },
+    @{ Name = "GetTopGhosts";             Class = "RemoteFunction" },
+    @{ Name = "GetGhostPayload";          Class = "RemoteFunction" },
+    @{ Name = "PvPGetActiveMatches";      Class = "RemoteFunction" },
+    @{ Name = "PvPJoinSpectate";          Class = "RemoteFunction" },
+    @{ Name = "PvPLeaveSpectate";         Class = "RemoteFunction" },
+    @{ Name = "PvPTourneyAction";         Class = "RemoteFunction" },
     @{ Name = "PvPClientAction";          Class = "RemoteEvent" },
     @{ Name = "PvPStateEvent";            Class = "RemoteEvent" },
     @{ Name = "PvPTelemetry";             Class = "RemoteEvent" },
     @{ Name = "ServerAnnouncement";       Class = "RemoteEvent" },
-    @{ Name = "ProfileUpdated";           Class = "RemoteEvent" }
+    @{ Name = "ProfileUpdated";           Class = "RemoteEvent" },
+    @{ Name = "DataStoreStatus";          Class = "RemoteEvent" }
 )
 $remotesXml = ($remoteDefinitions | ForEach-Object { New-RemoteXml $_.Class $_.Name }) -join "`n"
 

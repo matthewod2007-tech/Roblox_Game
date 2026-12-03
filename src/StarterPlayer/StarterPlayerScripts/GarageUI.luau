@@ -15,12 +15,16 @@ local GarageUI = {}
 export type PanelScene = "GARAGE" | "SHOP" | "STORY" | "RACEHUB"
 
 export type GarageCallbacks = {
-	OnStartRace: (opponentId: string, trackId: string, distanceName: string, isAuto: boolean) -> (),
-	OnStartQuickRace: ((trackId: string, distanceName: string, isAuto: boolean) -> ())?,
+	OnStartRace: (opponentId: string, trackId: string, distanceName: string, isAuto: boolean, weatherOverride: string?) -> (),
+	OnStartQuickRace: ((trackId: string, distanceName: string, isAuto: boolean, weatherOverride: string?) -> ())?,
 	OnStartStoryEvent: ((eventId: string, isAuto: boolean) -> ())?,
 	OnStartTournament: ((tournamentId: string) -> ())?,
 	OnRaceTournamentHeat: ((isAuto: boolean) -> ())?,
 	OnAbandonTournament: (() -> ())?,
+	OnWatchTournamentReplay: ((replay: any) -> ())?,
+	OnRequestTournamentReplays: (() -> ())?,
+	OnRequestGhosts: ((trackId: string, distanceName: string) -> ())?,
+	OnRaceGhost: ((ghostId: string, isAuto: boolean) -> ())?,
 	OnSelectTrack: ((trackId: string) -> ())?,
 	OnBuyUpgrade: (category: string, upgradeId: string, carId: string?) -> (),
 	OnEquipUpgrade: (category: string, upgradeId: string, carId: string?) -> (),
@@ -80,12 +84,19 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 	local shopPartCarId: string? = nil
 	local selectedTrackId = "alpine_highway"
 	local selectedDistance = "1/4 Mile"
+	local selectedWeatherOverride = "Default"
 	local isAutoTrans = false
-	local selectedRaceSubTab: "LEAGUES" | "QUICK" | "TOURNAMENTS" = "LEAGUES"
+	local selectedRaceSubTab: "LEAGUES" | "QUICK" | "TOURNAMENTS" | "GHOSTS" = "LEAGUES"
+	local communityGhosts: { any } = {}
+	local lastGhostQueryKey = ""
 	local selectedLeagueId = "street_amateur"
 	local selectedStoryChapterIdx = 1
+	local storyViewMode: "MAP" | "COLLECTION" = "MAP"
 	local activeStorySeries: any = nil
 	local activeTournament: any = nil
+	local bracketViewSide: "WINNERS" | "LOSERS" | "GRAND_FINALS" = "WINNERS"
+	local savedReplays: { any } = {}
+	local replaysRequested = false
 	local selectedClassFilter = "ALL"
 	local previewedCarId: string? = nil
 	local carouselIndex = 1
@@ -212,9 +223,16 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 		bracketBackdrop.Visible = false
 	end)
 
+	local bracketTabRow = Instance.new("Frame")
+	bracketTabRow.Size = UDim2.new(1, -32, 0, 28)
+	bracketTabRow.Position = UDim2.new(0, 16, 0, 62)
+	bracketTabRow.BackgroundTransparency = 1
+	bracketTabRow.ZIndex = 26
+	bracketTabRow.Parent = bracketBox
+
 	local bracketContent = Instance.new("ScrollingFrame")
-	bracketContent.Size = UDim2.new(1, -32, 0, 328)
-	bracketContent.Position = UDim2.new(0, 16, 0, 68)
+	bracketContent.Size = UDim2.new(1, -32, 0, 302)
+	bracketContent.Position = UDim2.new(0, 16, 0, 94)
 	bracketContent.BackgroundColor3 = Color3.fromRGB(11, 14, 22)
 	bracketContent.BorderSizePixel = 0
 	bracketContent.ScrollingDirection = Enum.ScrollingDirection.X
@@ -233,6 +251,9 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 	bracketFooter.Parent = bracketBox
 
 	local function renderBracketModal()
+		for _, ch in ipairs(bracketTabRow:GetChildren()) do
+			ch:Destroy()
+		end
 		for _, ch in ipairs(bracketContent:GetChildren()) do
 			if not ch:IsA("UICorner") and not ch:IsA("UIStroke") then
 				ch:Destroy()
@@ -249,34 +270,62 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 		end
 
 		local trk = GameConfig.GetTrackById(b.TrackId)
-		bracketTitle.Text = string.upper(b.Name)
+		local losses = b.PlayerLosses or 0
+		local seedStr = if b.PlayerSeed then string.format(" [SEED #%d]", b.PlayerSeed) else ""
+		local livesTag = if b.Status == "WON"
+			then "CHAMPION"
+			elseif b.Status == "ELIMINATED" then "ELIMINATED"
+			elseif b.BracketReset then "BRACKET RESET!"
+			elseif losses == 1 then "1 LOSS (LOSERS)"
+			else "0 LOSSES (UNDEFEATED)"
+		bracketTitle.Text = string.upper(b.Name) .. seedStr
 		bracketSub.Text = string.format(
-			"%s • %s  |  PRIZE POOL: %s  |  BONUS: %s",
+			"%s • %s • DOUBLE-ELIM  |  %s  |  PRIZE: %s",
 			string.upper(trk.ShortName or trk.Name),
 			string.upper(b.DistanceName),
-			formatMoney(b.PrizePool or 0),
-			b.CrateName or "Reward Crate"
+			livesTag,
+			formatMoney(b.PrizePool or 0)
 		)
 
-		local colHeaders = { "QUARTERFINALS", "SEMIFINALS", "FINALS & CHAMPION" }
-		for ci, hText in ipairs(colHeaders) do
-			local hdr = Instance.new("TextLabel")
-			hdr.Size = UDim2.new(0, 224, 0, 22)
-			hdr.Position = UDim2.new(0, 14 + (ci - 1) * 238, 0, 8)
-			hdr.BackgroundTransparency = 1
-			hdr.Font = Enum.Font.GothamBlack
-			hdr.Text = hText
-			hdr.TextColor3 = if b.CurrentRound == ci then Color3.fromRGB(255, 220, 75) else Color3.fromRGB(130, 150, 185)
-			hdr.TextSize = 12
-			hdr.ZIndex = 27
-			hdr.Parent = bracketContent
+		-- Side selector tabs: WINNERS | LOSERS | GRAND FINALS
+		local sideTabs: { { Id: "WINNERS" | "LOSERS" | "GRAND_FINALS", Label: string, Color: Color3 } } = {
+			{ Id = "WINNERS", Label = "WINNERS BRACKET", Color = Color3.fromRGB(70, 195, 125) },
+			{ Id = "LOSERS", Label = "LOSERS BRACKET", Color = Color3.fromRGB(235, 130, 65) },
+			{ Id = "GRAND_FINALS", Label = "GRAND FINALS", Color = Color3.fromRGB(245, 195, 55) },
+		}
+		for ti, st in ipairs(sideTabs) do
+			local isSel = (bracketViewSide == st.Id)
+			local isLiveSide = (b.Status == "ACTIVE" and b.ActiveBracketSide == st.Id)
+			local tb = Instance.new("TextButton")
+			tb.Size = UDim2.new(0.325, 0, 1, 0)
+			tb.Position = UDim2.new((ti - 1) * 0.3375, 0, 0, 0)
+			tb.BackgroundColor3 = if isSel then st.Color else Color3.fromRGB(26, 32, 48)
+			tb.Font = Enum.Font.GothamBlack
+			tb.Text = st.Label .. (if isLiveSide then " *" else "")
+			tb.TextColor3 = if isSel then Color3.fromRGB(16, 18, 26) else Color3.fromRGB(190, 205, 232)
+			tb.TextSize = 11
+			tb.ZIndex = 27
+			tb.Parent = bracketTabRow
+			stroke(tb, if isLiveSide then st.Color else Color3.fromRGB(52, 62, 86), if isLiveSide then 2 else 1)
+			tb.Activated:Connect(function()
+				bracketViewSide = st.Id
+				renderBracketModal()
+			end)
 		end
 
-		local function drawHeatBox(heat: any, x: number, y: number, isActiveHeat: boolean)
+		local activeHeatId = b.ActivePlayerHeat and b.ActivePlayerHeat.HeatId or nil
+
+		local function drawHeatBox(heat: any?, x: number, y: number, w: number?, h: number?)
+			if not heat then
+				return
+			end
+			local isActiveHeat = (b.Status == "ACTIVE" and activeHeatId ~= nil and heat.Id == activeHeatId)
+			local bw = w or 224
+			local bh = h or 58
 			local box = Instance.new("Frame")
-			box.Size = UDim2.new(0, 224, 0, 62)
+			box.Size = UDim2.new(0, bw, 0, bh)
 			box.Position = UDim2.new(0, x, 0, y)
-			box.BackgroundColor3 = if isActiveHeat then Color3.fromRGB(28, 42, 62) else Color3.fromRGB(22, 27, 40)
+			box.BackgroundColor3 = if isActiveHeat then Color3.fromRGB(28, 46, 66) else Color3.fromRGB(22, 27, 40)
 			box.ZIndex = 27
 			box.Parent = bracketContent
 			corner(box, 8)
@@ -284,8 +333,8 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 
 			local function drawSlot(entrant: any?, et: number?, isWinner: boolean, slotY: number)
 				local lbl = Instance.new("TextLabel")
-				lbl.Size = UDim2.new(1, -14, 0, 24)
-				lbl.Position = UDim2.new(0, 8, 0, slotY)
+				lbl.Size = UDim2.new(1, -12, 0, 22)
+				lbl.Position = UDim2.new(0, 6, 0, slotY)
 				lbl.BackgroundTransparency = 1
 				lbl.Font = if entrant and entrant.IsPlayer then Enum.Font.GothamBlack else Enum.Font.Code
 				lbl.TextXAlignment = Enum.TextXAlignment.Left
@@ -297,7 +346,8 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 					lbl.TextColor3 = Color3.fromRGB(100, 110, 130)
 				else
 					local etStr = if et then (if et > 90 then " (FOUL)" else string.format(" (%.2fs)", et)) else ""
-					local prefix = if entrant.IsPlayer then "[YOU] " else string.format("#%d ", entrant.Seed or 0)
+					local seedTag = string.format("#%d ", entrant.Seed or 0)
+					local prefix = if entrant.IsPlayer then (seedTag .. "[YOU] ") else seedTag
 					lbl.Text = prefix .. entrant.Name .. etStr
 					if isWinner then
 						lbl.TextColor3 = Color3.fromRGB(85, 248, 145)
@@ -310,75 +360,186 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 				lbl.Parent = box
 			end
 
-			local winA = heat.Winner ~= nil and heat.A ~= nil and heat.Winner.Name == heat.A.Name
-			local winB = heat.Winner ~= nil and heat.B ~= nil and heat.Winner.Name == heat.B.Name
-			drawSlot(heat.A, heat.A_ET, winA, 5)
-			drawSlot(heat.B, heat.B_ET, winB, 33)
+			local winA = heat.Winner ~= nil and heat.A ~= nil and heat.Winner.Name == heat.A.Name and heat.Winner.Seed == heat.A.Seed
+			local winB = heat.Winner ~= nil and heat.B ~= nil and heat.Winner.Name == heat.B.Name and heat.Winner.Seed == heat.B.Seed
+			drawSlot(heat.A, heat.A_ET, winA, 4)
+			drawSlot(heat.B, heat.B_ET, winB, bh - 26)
 		end
 
-		-- Column 1: 4 Quarterfinals
-		for hi, heat in ipairs(b.Rounds[1] or {}) do
-			local activeNow = (b.Status == "ACTIVE" and b.CurrentRound == 1 and heat.IsPlayerHeat)
-			drawHeatBox(heat, 14, 36 + (hi - 1) * 72, activeNow)
-		end
-
-		-- Column 2: 2 Semifinals
-		for hi, heat in ipairs(b.Rounds[2] or {}) do
-			local activeNow = (b.Status == "ACTIVE" and b.CurrentRound == 2 and heat.IsPlayerHeat)
-			drawHeatBox(heat, 252, 72 + (hi - 1) * 144, activeNow)
-		end
-
-		-- Column 3: Finals + Champion Trophy Card
-		local finalHeat = b.Rounds[3] and b.Rounds[3][1]
-		if finalHeat then
-			local activeNow = (b.Status == "ACTIVE" and b.CurrentRound == 3 and finalHeat.IsPlayerHeat)
-			drawHeatBox(finalHeat, 490, 94, activeNow)
-		end
-
-		local champCard = Instance.new("Frame")
-		champCard.Size = UDim2.new(0, 224, 0, 118)
-		champCard.Position = UDim2.new(0, 490, 0, 178)
-		champCard.BackgroundColor3 = if b.Status == "WON"
-			then Color3.fromRGB(34, 62, 42)
-			elseif b.Status == "ELIMINATED" then Color3.fromRGB(58, 28, 34)
-			else Color3.fromRGB(24, 28, 42)
-		champCard.ZIndex = 27
-		champCard.Parent = bracketContent
-		corner(champCard, 9)
-		stroke(champCard, if b.Status == "WON" then Color3.fromRGB(255, 215, 65) else Color3.fromRGB(70, 82, 112), 1.5)
-
-		local champLbl = Instance.new("TextLabel")
-		champLbl.Size = UDim2.new(1, -16, 1, -16)
-		champLbl.Position = UDim2.new(0, 8, 0, 8)
-		champLbl.BackgroundTransparency = 1
-		champLbl.Font = Enum.Font.GothamBold
-		champLbl.TextWrapped = true
-		champLbl.TextSize = 12
-		champLbl.ZIndex = 28
-		if b.Status == "WON" then
-			local crateTxt = if b.CrateReward then ("\n" .. b.CrateReward.Label) else ""
-			champLbl.Text = string.format("CHAMPION!\n%s\nPRIZE: %s%s", b.Champion and b.Champion.Name or "YOU", formatMoney(b.PrizePool), crateTxt)
-			champLbl.TextColor3 = Color3.fromRGB(255, 232, 105)
-		elseif b.Status == "ELIMINATED" then
-			champLbl.Text = string.format("ELIMINATED!\nCHAMPION: %s\nUpgrade & try again!", b.Champion and b.Champion.Name or "Rival")
-			champLbl.TextColor3 = Color3.fromRGB(255, 145, 150)
+		if bracketViewSide == "WINNERS" then
+			bracketContent.CanvasSize = UDim2.fromOffset(728, 0)
+			local colHeaders = { "WINNERS QF (1v8 • 4v5 • 2v7 • 3v6)", "WINNERS SEMIS", "WINNERS FINALS" }
+			for ci, hText in ipairs(colHeaders) do
+				local hdr = Instance.new("TextLabel")
+				hdr.Size = UDim2.new(0, 224, 0, 20)
+				hdr.Position = UDim2.new(0, 14 + (ci - 1) * 238, 0, 6)
+				hdr.BackgroundTransparency = 1
+				hdr.Font = Enum.Font.GothamBlack
+				hdr.Text = hText
+				hdr.TextColor3 = Color3.fromRGB(145, 230, 175)
+				hdr.TextSize = 10
+				hdr.ZIndex = 27
+				hdr.Parent = bracketContent
+			end
+			local winners = b.Winners or b.Rounds or {}
+			for hi, heat in ipairs(winners[1] or {}) do
+				drawHeatBox(heat, 14, 30 + (hi - 1) * 66, 224, 58)
+			end
+			for hi, heat in ipairs(winners[2] or {}) do
+				drawHeatBox(heat, 252, 64 + (hi - 1) * 132, 224, 58)
+			end
+			if winners[3] and winners[3][1] then
+				drawHeatBox(winners[3][1], 490, 128, 224, 58)
+			end
+		elseif bracketViewSide == "LOSERS" then
+			bracketContent.CanvasSize = UDim2.fromOffset(920, 0)
+			local lHeaders = { "LOSERS R1", "LOSERS R2", "LOSERS SEMIFINAL", "LOSERS FINALS" }
+			for ci, hText in ipairs(lHeaders) do
+				local hdr = Instance.new("TextLabel")
+				hdr.Size = UDim2.new(0, 212, 0, 20)
+				hdr.Position = UDim2.new(0, 14 + (ci - 1) * 224, 0, 6)
+				hdr.BackgroundTransparency = 1
+				hdr.Font = Enum.Font.GothamBlack
+				hdr.Text = hText
+				hdr.TextColor3 = Color3.fromRGB(255, 165, 95)
+				hdr.TextSize = 11
+				hdr.ZIndex = 27
+				hdr.Parent = bracketContent
+			end
+			local losers = b.Losers or {}
+			for hi, heat in ipairs(losers[1] or {}) do
+				drawHeatBox(heat, 14, 54 + (hi - 1) * 124, 212, 58)
+			end
+			for hi, heat in ipairs(losers[2] or {}) do
+				drawHeatBox(heat, 238, 54 + (hi - 1) * 124, 212, 58)
+			end
+			if losers[3] and losers[3][1] then
+				drawHeatBox(losers[3][1], 462, 116, 212, 58)
+			end
+			if losers[4] and losers[4][1] then
+				drawHeatBox(losers[4][1], 686, 116, 212, 58)
+			end
 		else
-			local rNames = { "QUARTERFINALS", "SEMIFINALS", "FINALS" }
-			champLbl.Text = string.format("NEXT ROUND:\n%s\nWin 3 heats for %s + Bonus Crate!", rNames[b.CurrentRound] or "HEAT", formatMoney(b.PrizePool))
-			champLbl.TextColor3 = Color3.fromRGB(185, 215, 248)
+			-- GRAND FINALS VIEW
+			bracketContent.CanvasSize = UDim2.fromOffset(728, 0)
+			local gfHeaders = { "GRAND FINALS (W vs L)", "BRACKET RESET (IF L WINS)", "TOURNAMENT CHAMPION" }
+			for ci, hText in ipairs(gfHeaders) do
+				local hdr = Instance.new("TextLabel")
+				hdr.Size = UDim2.new(0, 224, 0, 20)
+				hdr.Position = UDim2.new(0, 14 + (ci - 1) * 238, 0, 10)
+				hdr.BackgroundTransparency = 1
+				hdr.Font = Enum.Font.GothamBlack
+				hdr.Text = hText
+				hdr.TextColor3 = Color3.fromRGB(255, 220, 85)
+				hdr.TextSize = 10
+				hdr.ZIndex = 27
+				hdr.Parent = bracketContent
+			end
+
+			local gf = b.GrandFinals or {}
+			if gf[1] then
+				drawHeatBox(gf[1], 14, 56, 224, 64)
+			end
+			if gf[2] then
+				if b.BracketReset then
+					drawHeatBox(gf[2], 252, 56, 224, 64)
+				else
+					local resetHint = Instance.new("TextLabel")
+					resetHint.Size = UDim2.new(0, 224, 0, 64)
+					resetHint.Position = UDim2.new(0, 252, 0, 56)
+					resetHint.BackgroundColor3 = Color3.fromRGB(18, 22, 34)
+					resetHint.Font = Enum.Font.Code
+					resetHint.TextWrapped = true
+					resetHint.Text = "ONLY PLAYED IF LOSERS\nCHAMPION WINS GF1"
+					resetHint.TextColor3 = Color3.fromRGB(130, 145, 175)
+					resetHint.TextSize = 11
+					resetHint.ZIndex = 27
+					resetHint.Parent = bracketContent
+					stroke(resetHint, Color3.fromRGB(48, 56, 78), 1)
+				end
+			end
+
+			local champCard = Instance.new("Frame")
+			champCard.Size = UDim2.new(0, 224, 0, 168)
+			champCard.Position = UDim2.new(0, 490, 0, 56)
+			champCard.BackgroundColor3 = if b.Status == "WON"
+				then Color3.fromRGB(34, 62, 42)
+				elseif b.Status == "ELIMINATED" then Color3.fromRGB(58, 28, 34)
+				else Color3.fromRGB(24, 28, 42)
+			champCard.ZIndex = 27
+			champCard.Parent = bracketContent
+			stroke(champCard, if b.Status == "WON" then Color3.fromRGB(255, 215, 65) else Color3.fromRGB(70, 82, 112), 1.5)
+
+			local champLbl = Instance.new("TextLabel")
+			champLbl.Size = UDim2.new(1, -16, 1, -16)
+			champLbl.Position = UDim2.new(0, 8, 0, 8)
+			champLbl.BackgroundTransparency = 1
+			champLbl.Font = Enum.Font.GothamBold
+			champLbl.TextWrapped = true
+			champLbl.TextSize = 12
+			champLbl.ZIndex = 28
+			if b.Status == "WON" then
+				local crateTxt = if b.CrateReward then ("\n" .. b.CrateReward.Label) else ""
+				champLbl.Text = string.format("CHAMPION!\n#%d %s\nPRIZE: %s%s", b.Champion and b.Champion.Seed or 1, b.Champion and b.Champion.Name or "YOU", formatMoney(b.PrizePool), crateTxt)
+				champLbl.TextColor3 = Color3.fromRGB(255, 232, 105)
+			elseif b.Status == "ELIMINATED" then
+				champLbl.Text = string.format("ELIMINATED (2 LOSSES)\nCHAMPION: %s\nUpgrade & try again!", b.Champion and b.Champion.Name or "Rival")
+				champLbl.TextColor3 = Color3.fromRGB(255, 145, 150)
+			else
+				champLbl.Text = string.format(
+					"DOUBLE-ELIMINATION\nNEXT: %s\nWin the cup for %s\n+ %s!",
+					b.ActiveStageLabel or "HEAT",
+					formatMoney(b.PrizePool),
+					b.CrateName or "Bonus Crate"
+				)
+				champLbl.TextColor3 = Color3.fromRGB(185, 215, 248)
+			end
+			champLbl.Parent = champCard
+
+			-- Replay button if this tournament has a saved Finals replay
+			if b.LastFinalsReplayId and callbacks.OnWatchTournamentReplay then
+				local matchingReplay: any = nil
+				for _, rp in ipairs(savedReplays) do
+					if rp.Id == b.LastFinalsReplayId then
+						matchingReplay = rp
+						break
+					end
+				end
+				if matchingReplay then
+					local watchBtn = Instance.new("TextButton")
+					watchBtn.Size = UDim2.new(0, 224, 0, 44)
+					watchBtn.Position = UDim2.new(0, 14, 0, 144)
+					watchBtn.BackgroundColor3 = Color3.fromRGB(68, 125, 235)
+					watchBtn.Font = Enum.Font.GothamBlack
+					watchBtn.Text = "WATCH FINALS REPLAY"
+					watchBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+					watchBtn.TextSize = 13
+					watchBtn.ZIndex = 27
+					watchBtn.Parent = bracketContent
+					stroke(watchBtn, Color3.fromRGB(145, 200, 255), 1.5)
+					watchBtn.Activated:Connect(function()
+						bracketBackdrop.Visible = false
+						panel.Visible = false
+						activeTab = nil
+						if updateDockHighlights then
+							updateDockHighlights()
+						end
+						callbacks.OnWatchTournamentReplay(matchingReplay)
+					end)
+				end
+			end
 		end
-		champLbl.Parent = champCard
 
 		-- Footer action buttons (percentage widths so they fit portrait & landscape cleanly)
 		bracketPrimaryBtn = nil
 		if b.Status == "ACTIVE" then
-			local rLabels = { "RACE QUARTERFINAL!", "RACE SEMIFINAL!", "RACE FINALS!" }
+			local stageBtnLabel = if b.ActiveStageLabel then ("RACE " .. b.ActiveStageLabel .. "!") else "RACE NEXT HEAT!"
 			local raceBtn = Instance.new("TextButton")
 			raceBtn.Size = UDim2.new(0.45, -4, 0, 44)
 			raceBtn.Position = UDim2.new(0, 0, 0, 4)
 			raceBtn.BackgroundColor3 = Color3.fromRGB(45, 185, 95)
 			raceBtn.Font = Enum.Font.GothamBlack
-			raceBtn.Text = rLabels[b.CurrentRound] or "RACE NEXT HEAT!"
+			raceBtn.Text = stageBtnLabel
 			raceBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 			raceBtn.TextScaled = true
 			raceBtn.ZIndex = 27
@@ -386,7 +547,7 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 			corner(raceBtn, 9)
 			local rTc = Instance.new("UITextSizeConstraint")
 			rTc.MinTextSize = 10
-			rTc.MaxTextSize = 16
+			rTc.MaxTextSize = 15
 			rTc.Parent = raceBtn
 			bracketPrimaryBtn = raceBtn
 			raceBtn.Activated:Connect(function()
@@ -597,6 +758,100 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 			renderActivePanel()
 		end)
 
+		-- Story Sub-View Toggle: CHAPTER MAP vs COLLECTION LOG (12 Hidden Collectibles)
+		local colMap = story.Collectibles or {}
+		local foundCols = 0
+		for _, c in ipairs(GameConfig.STORY_COLLECTIBLES or {}) do
+			if colMap[c.Id] then
+				foundCols += 1
+			end
+		end
+		local totalCols = #(GameConfig.STORY_COLLECTIBLES or {})
+
+		local modeRow = Instance.new("Frame")
+		modeRow.Size = UDim2.new(1, -4, 0, 36)
+		modeRow.BackgroundTransparency = 1
+		modeRow.Parent = panelBody
+
+		local mapBtn = Instance.new("TextButton")
+		mapBtn.Size = UDim2.new(0.49, 0, 1, 0)
+		mapBtn.Position = UDim2.new(0, 0, 0, 0)
+		mapBtn.BackgroundColor3 = if storyViewMode == "MAP" then Color3.fromRGB(58, 138, 235) else Color3.fromRGB(30, 36, 52)
+		mapBtn.Font = Enum.Font.GothamBlack
+		mapBtn.Text = "CHAPTER MAP"
+		mapBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+		mapBtn.TextSize = 11
+		mapBtn.Parent = modeRow
+		mapBtn.Activated:Connect(function()
+			storyViewMode = "MAP"
+			renderActivePanel()
+		end)
+
+		local colBtn = Instance.new("TextButton")
+		colBtn.Size = UDim2.new(0.49, 0, 1, 0)
+		colBtn.Position = UDim2.new(0.51, 0, 0, 0)
+		colBtn.BackgroundColor3 = if storyViewMode == "COLLECTION" then Color3.fromRGB(225, 165, 45) else Color3.fromRGB(30, 36, 52)
+		colBtn.Font = Enum.Font.GothamBlack
+		colBtn.Text = string.format("COLLECTION LOG (%d/%d)", foundCols, totalCols)
+		colBtn.TextColor3 = if storyViewMode == "COLLECTION" then Color3.fromRGB(16, 18, 26) else Color3.fromRGB(255, 225, 120)
+		colBtn.TextSize = 11
+		colBtn.Parent = modeRow
+		colBtn.Activated:Connect(function()
+			storyViewMode = "COLLECTION"
+			renderActivePanel()
+		end)
+
+		if storyViewMode == "COLLECTION" then
+			for _, col in ipairs(GameConfig.STORY_COLLECTIBLES or {}) do
+				local unlocked = colMap[col.Id] == true
+				local cCard = Instance.new("Frame")
+				cCard.Size = UDim2.new(1, -4, 0, 58)
+				cCard.BackgroundColor3 = if unlocked then Color3.fromRGB(24, 34, 48) else Color3.fromRGB(16, 19, 28)
+				cCard.Parent = panelBody
+				local bCol = if unlocked
+					then Color3.fromRGB(col.BadgeColor[1], col.BadgeColor[2], col.BadgeColor[3])
+					else Color3.fromRGB(48, 54, 72)
+				stroke(cCard, bCol, if unlocked then 2 else 1)
+
+				local badge = Instance.new("TextLabel")
+				badge.Size = UDim2.fromOffset(42, 42)
+				badge.Position = UDim2.fromOffset(8, 8)
+				badge.BackgroundColor3 = if unlocked then bCol else Color3.fromRGB(30, 34, 46)
+				badge.Font = Enum.Font.GothamBlack
+				badge.Text = if unlocked then "★" else "?"
+				badge.TextColor3 = if unlocked then Color3.fromRGB(16, 18, 26) else Color3.fromRGB(115, 125, 148)
+				badge.TextSize = 18
+				badge.Parent = cCard
+
+				local cTitle = Instance.new("TextLabel")
+				cTitle.Size = UDim2.new(1, -64, 0, 22)
+				cTitle.Position = UDim2.fromOffset(58, 6)
+				cTitle.BackgroundTransparency = 1
+				cTitle.Font = Enum.Font.GothamBlack
+				cTitle.TextXAlignment = Enum.TextXAlignment.Left
+				cTitle.TextTruncate = Enum.TextTruncate.AtEnd
+				cTitle.Text = if unlocked
+					then string.format("[%s] %s", tostring(col.Category or "BADGE"), col.Name)
+					else string.format("[%s] ??? (LOCKED)", tostring(col.Category or "SECRET"))
+				cTitle.TextColor3 = if unlocked then Color3.fromRGB(255, 232, 115) else Color3.fromRGB(150, 160, 185)
+				cTitle.TextSize = 12
+				cTitle.Parent = cCard
+
+				local cHint = Instance.new("TextLabel")
+				cHint.Size = UDim2.new(1, -64, 0, 26)
+				cHint.Position = UDim2.fromOffset(58, 28)
+				cHint.BackgroundTransparency = 1
+				cHint.Font = Enum.Font.Code
+				cHint.TextXAlignment = Enum.TextXAlignment.Left
+				cHint.TextWrapped = true
+				cHint.Text = tostring(col.Hint or "Secret Story milestone.")
+				cHint.TextColor3 = if unlocked then Color3.fromRGB(145, 235, 180) else Color3.fromRGB(125, 138, 165)
+				cHint.TextSize = 10
+				cHint.Parent = cCard
+			end
+			return
+		end
+
 		-- 5 Chapter Map Selector Pills
 		local chRow = Instance.new("Frame")
 		chRow.Size = UDim2.new(1, -4, 0, 36)
@@ -797,22 +1052,23 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 			selectedDistance = GameConfig.GetTrackDefaultDistance(activeTrack.Id)
 		end
 
-		-- Sub-mode tabs: LEAGUES (30) | QUICK RACE | TOURNAMENTS
+		-- Sub-mode tabs: LEAGUES (30) | QUICK | TOURNEY | GHOSTS
 		local subTabRow = Instance.new("Frame")
 		subTabRow.Size = UDim2.new(1, -4, 0, 36)
 		subTabRow.BackgroundTransparency = 1
 		subTabRow.Parent = panelBody
 
 		local subTabs = {
-			{ Id = "LEAGUES", Label = "LEAGUES (30)" },
-			{ Id = "QUICK", Label = "QUICK RACE" },
-			{ Id = "TOURNAMENTS", Label = "TOURNAMENTS" },
+			{ Id = "LEAGUES", Label = "LEAGUES" },
+			{ Id = "QUICK", Label = "QUICK" },
+			{ Id = "TOURNAMENTS", Label = "TOURNEY" },
+			{ Id = "GHOSTS", Label = "GHOSTS" },
 		}
 		for idx, st in ipairs(subTabs) do
 			local isAct = (selectedRaceSubTab == st.Id)
 			local sb = Instance.new("TextButton")
-			sb.Size = UDim2.new(0.32, 0, 1, 0)
-			sb.Position = UDim2.new((idx - 1) * 0.34, 0, 0, 0)
+			sb.Size = UDim2.new(0.24, 0, 1, 0)
+			sb.Position = UDim2.new((idx - 1) * 0.253, 0, 0, 0)
 			sb.BackgroundColor3 = if isAct then Color3.fromRGB(245, 175, 45) else Color3.fromRGB(30, 36, 52)
 			sb.Font = Enum.Font.GothamBlack
 			sb.Text = st.Label
@@ -822,6 +1078,9 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 			corner(sb, 8)
 			sb.Activated:Connect(function()
 				selectedRaceSubTab = st.Id :: any
+				if st.Id == "GHOSTS" then
+					lastGhostQueryKey = ""
+				end
 				renderActivePanel()
 			end)
 		end
@@ -916,15 +1175,131 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 				isAutoTrans = not isAutoTrans
 				renderActivePanel()
 			end)
+
+			-- Optional Dynamic Weather Override Selector (DEFAULT / CLEAR / RAIN -15% GRIP / NIGHT)
+			local weatherRow = Instance.new("Frame")
+			weatherRow.Size = UDim2.new(1, -4, 0, 34)
+			weatherRow.BackgroundTransparency = 1
+			weatherRow.Parent = panelBody
+
+			local wPresets = GameConfig.WEATHER_PRESETS or { "Default", "Clear", "Rain", "Night" }
+			local wCount = #wPresets
+			for wi, wName in ipairs(wPresets) do
+				local isSelW = (selectedWeatherOverride == wName)
+				local wb = Instance.new("TextButton")
+				wb.Size = UDim2.new((1 / wCount) - 0.015, 0, 1, 0)
+				wb.Position = UDim2.new((wi - 1) * (1 / wCount), 0, 0, 0)
+				wb.BackgroundColor3 = if isSelW
+					then (if wName == "Rain"
+						then Color3.fromRGB(68, 150, 235)
+						elseif wName == "Night" then Color3.fromRGB(145, 92, 235)
+						elseif wName == "Clear" then Color3.fromRGB(245, 195, 55)
+						else Color3.fromRGB(70, 185, 115))
+					else Color3.fromRGB(28, 34, 50)
+				wb.Font = Enum.Font.GothamBlack
+				wb.Text = if wName == "Rain" then "RAIN (-15%)" else string.upper(wName)
+				wb.TextColor3 = if isSelW then Color3.fromRGB(16, 18, 26) else Color3.fromRGB(190, 206, 232)
+				wb.TextSize = 10
+				wb.Parent = weatherRow
+				wb.Activated:Connect(function()
+					selectedWeatherOverride = wName
+					renderActivePanel()
+				end)
+			end
 		end
 
 		-----------------------------------------------------------------
 		-- SUB-TAB 1: CLASS-MATCHED QUICK RACE (±30 Rating)
 		-----------------------------------------------------------------
+		if selectedRaceSubTab == "GHOSTS" then
+			local qKey = activeTrack.Id .. "|" .. selectedDistance
+			if lastGhostQueryKey ~= qKey and callbacks.OnRequestGhosts then
+				lastGhostQueryKey = qKey
+				callbacks.OnRequestGhosts(activeTrack.Id, selectedDistance)
+			end
+
+			local gHdr = Instance.new("TextLabel")
+			gHdr.Size = UDim2.new(1, -4, 0, 26)
+			gHdr.BackgroundTransparency = 1
+			gHdr.Font = Enum.Font.GothamBlack
+			gHdr.TextXAlignment = Enum.TextXAlignment.Left
+			gHdr.Text = string.format("COMMUNITY GHOSTS • %s (%s)", string.upper(activeTrack.ShortName or activeTrack.Name), selectedDistance)
+			gHdr.TextColor3 = Color3.fromRGB(115, 232, 255)
+			gHdr.TextSize = 12
+			gHdr.Parent = panelBody
+
+			if #communityGhosts == 0 then
+				local emptyG = Instance.new("TextLabel")
+				emptyG.Size = UDim2.new(1, -4, 0, 52)
+				emptyG.BackgroundColor3 = Color3.fromRGB(18, 24, 38)
+				emptyG.Font = Enum.Font.Code
+				emptyG.TextWrapped = true
+				emptyG.Text = "No Community Ghosts saved on this track & distance yet.\nComplete any clean solo pass to post the first ghost!"
+				emptyG.TextColor3 = Color3.fromRGB(155, 175, 208)
+				emptyG.TextSize = 11
+				emptyG.Parent = panelBody
+				stroke(emptyG, Color3.fromRGB(52, 74, 108), 1)
+			else
+				for gi, g in ipairs(communityGhosts) do
+					local gCard = Instance.new("Frame")
+					gCard.Size = UDim2.new(1, -4, 0, 62)
+					gCard.BackgroundColor3 = Color3.fromRGB(18, 28, 44)
+					gCard.Parent = panelBody
+					stroke(gCard, Color3.fromRGB(78, 198, 245), 1.5)
+
+					local gName = Instance.new("TextLabel")
+					gName.Size = UDim2.new(0.68, 0, 0, 22)
+					gName.Position = UDim2.fromOffset(10, 6)
+					gName.BackgroundTransparency = 1
+					gName.Font = Enum.Font.GothamBlack
+					gName.TextXAlignment = Enum.TextXAlignment.Left
+					gName.TextTruncate = Enum.TextTruncate.AtEnd
+					gName.Text = string.format("#%d %s [%s]", gi, tostring(g.DisplayName or "Racer"), tostring(g.ClassLetter or "D"))
+					gName.TextColor3 = Color3.fromRGB(125, 238, 255)
+					gName.TextSize = 13
+					gName.Parent = gCard
+
+					local gMeta = Instance.new("TextLabel")
+					gMeta.Size = UDim2.new(0.68, 0, 0, 26)
+					gMeta.Position = UDim2.fromOffset(10, 28)
+					gMeta.BackgroundTransparency = 1
+					gMeta.Font = Enum.Font.Code
+					gMeta.TextXAlignment = Enum.TextXAlignment.Left
+					gMeta.TextTruncate = Enum.TextTruncate.AtEnd
+					gMeta.Text = string.format("%.3fs @ %.1f MPH • %s", tonumber(g.ET) or 0, tonumber(g.TrapMPH) or 0, tostring(g.CarName or "Car"))
+					gMeta.TextColor3 = Color3.fromRGB(205, 224, 248)
+					gMeta.TextSize = 10
+					gMeta.Parent = gCard
+
+					local raceGhostBtn = Instance.new("TextButton")
+					raceGhostBtn.AnchorPoint = Vector2.new(1, 0.5)
+					raceGhostBtn.Size = UDim2.new(0.28, 0, 0, 44)
+					raceGhostBtn.Position = UDim2.new(1, -8, 0.5, 0)
+					raceGhostBtn.BackgroundColor3 = Color3.fromRGB(52, 168, 225)
+					raceGhostBtn.Font = Enum.Font.GothamBlack
+					raceGhostBtn.Text = "RACE\nGHOST"
+					raceGhostBtn.TextColor3 = Color3.fromRGB(14, 18, 26)
+					raceGhostBtn.TextSize = 11
+					raceGhostBtn.Parent = gCard
+					raceGhostBtn.Activated:Connect(function()
+						panel.Visible = false
+						activeTab = nil
+						if updateDockHighlights then
+							updateDockHighlights()
+						end
+						if callbacks.OnRaceGhost then
+							callbacks.OnRaceGhost(tostring(g.Id), isAutoTrans)
+						end
+					end)
+				end
+			end
+			return
+		end
+
 		if selectedRaceSubTab == "QUICK" then
 			local pStats = CarPhysics.ComputeStats(currentProfile)
 			local distScale = GameConfig.TRACK.DISTANCE_REWARD_SCALE[selectedDistance] or 1.0
-			local estReward = math.floor(math.max(1200, math.floor((pStats.Rating ^ 1.38) * 2.15 / 50 + 0.5) * 50) * distScale)
+			local estReward = math.floor(GameConfig.ComputeQuickRaceBaseReward(pStats.Rating) * distScale)
 
 			local qCard = Instance.new("Frame")
 			qCard.Size = UDim2.new(1, -4, 0, 168)
@@ -978,7 +1353,7 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 				panel.Visible = false
 				activeTab = nil
 				if callbacks.OnStartQuickRace then
-					callbacks.OnStartQuickRace(activeTrack.Id, selectedDistance, isAutoTrans)
+					callbacks.OnStartQuickRace(activeTrack.Id, selectedDistance, isAutoTrans, selectedWeatherOverride)
 				end
 			end)
 			return
@@ -1066,6 +1441,93 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 						callbacks.OnStartTournament(t.Id)
 					end
 				end)
+			end
+
+			-- Saved Finals Replays (Last 3, fetched on-demand on first open)
+			if not replaysRequested and callbacks.OnRequestTournamentReplays then
+				replaysRequested = true
+				callbacks.OnRequestTournamentReplays()
+			end
+
+			local repHdr = Instance.new("TextLabel")
+			repHdr.Size = UDim2.new(1, -4, 0, 24)
+			repHdr.BackgroundTransparency = 1
+			repHdr.Font = Enum.Font.GothamBlack
+			repHdr.TextXAlignment = Enum.TextXAlignment.Left
+			repHdr.Text = string.format("SAVED FINALS REPLAYS (%d/3)", #savedReplays)
+			repHdr.TextColor3 = Color3.fromRGB(150, 210, 255)
+			repHdr.TextSize = 12
+			repHdr.Parent = panelBody
+
+			if #savedReplays == 0 then
+				local emptyRep = Instance.new("TextLabel")
+				emptyRep.Size = UDim2.new(1, -4, 0, 34)
+				emptyRep.BackgroundColor3 = Color3.fromRGB(18, 22, 34)
+				emptyRep.Font = Enum.Font.Code
+				emptyRep.Text = "Reach any Tournament Grand Finals to save a replay!"
+				emptyRep.TextColor3 = Color3.fromRGB(145, 158, 185)
+				emptyRep.TextSize = 11
+				emptyRep.Parent = panelBody
+				stroke(emptyRep, Color3.fromRGB(45, 55, 76), 1)
+			else
+				for _, rp in ipairs(savedReplays) do
+					local rCard = Instance.new("Frame")
+					rCard.Size = UDim2.new(1, -4, 0, 62)
+					rCard.BackgroundColor3 = Color3.fromRGB(20, 26, 40)
+					rCard.Parent = panelBody
+					stroke(rCard, if rp.Won then Color3.fromRGB(85, 230, 145) else Color3.fromRGB(235, 115, 115), 1.5)
+
+					local rTitle = Instance.new("TextLabel")
+					rTitle.Size = UDim2.new(0.68, 0, 0, 22)
+					rTitle.Position = UDim2.new(0, 10, 0, 6)
+					rTitle.BackgroundTransparency = 1
+					rTitle.Font = Enum.Font.GothamBlack
+					rTitle.TextXAlignment = Enum.TextXAlignment.Left
+					rTitle.TextTruncate = Enum.TextTruncate.AtEnd
+					rTitle.Text = string.format("%s (%s)", tostring(rp.TournamentName or "Cup"), if rp.Won then "WIN" else "LOSS")
+					rTitle.TextColor3 = if rp.Won then Color3.fromRGB(115, 250, 165) else Color3.fromRGB(255, 155, 155)
+					rTitle.TextSize = 12
+					rTitle.Parent = rCard
+
+					local rMeta = Instance.new("TextLabel")
+					rMeta.Size = UDim2.new(0.68, 0, 0, 26)
+					rMeta.Position = UDim2.new(0, 10, 0, 28)
+					rMeta.BackgroundTransparency = 1
+					rMeta.Font = Enum.Font.Code
+					rMeta.TextXAlignment = Enum.TextXAlignment.Left
+					rMeta.TextTruncate = Enum.TextTruncate.AtEnd
+					rMeta.Text = string.format(
+						"YOU %.3fs vs %s %.3fs • %s",
+						tonumber(rp.PlayerET) or 0,
+						tostring(rp.OpponentName or "Rival"),
+						tonumber(rp.OpponentET) or 0,
+						tostring(rp.DistanceName or "1/4 Mile")
+					)
+					rMeta.TextColor3 = Color3.fromRGB(185, 208, 238)
+					rMeta.TextSize = 10
+					rMeta.Parent = rCard
+
+					local watchBtn = Instance.new("TextButton")
+					watchBtn.AnchorPoint = Vector2.new(1, 0.5)
+					watchBtn.Size = UDim2.new(0.28, 0, 0, 44)
+					watchBtn.Position = UDim2.new(1, -8, 0.5, 0)
+					watchBtn.BackgroundColor3 = Color3.fromRGB(62, 128, 238)
+					watchBtn.Font = Enum.Font.GothamBlack
+					watchBtn.Text = "WATCH"
+					watchBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+					watchBtn.TextSize = 12
+					watchBtn.Parent = rCard
+					watchBtn.Activated:Connect(function()
+						panel.Visible = false
+						activeTab = nil
+						if updateDockHighlights then
+							updateDockHighlights()
+						end
+						if callbacks.OnWatchTournamentReplay then
+							callbacks.OnWatchTournamentReplay(rp)
+						end
+					end)
+				end
 			end
 			return
 		end
@@ -1183,7 +1645,7 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 			goBtn.Activated:Connect(function()
 				panel.Visible = false
 				activeTab = nil
-				callbacks.OnStartRace(opp.Id, activeTrack.Id, selectedDistance, isAutoTrans)
+				callbacks.OnStartRace(opp.Id, activeTrack.Id, selectedDistance, isAutoTrans, selectedWeatherOverride)
 			end)
 		end
 	end
@@ -2826,13 +3288,13 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 		if not modalMode and #navBtnList > 0 then
 			local count = #navBtnList
 			if (st.IsPortrait or sw < 500) and count > 3 then
-				dockH = 86
+				local rowH = if st.IsTouchDevice then 44 else 35
+				dockH = rowH * 2 + 17
 				dock.Size = UDim2.fromOffset(sw, dockH)
 				dock.Position = UDim2.new(0.5, 0, 1, 0)
 
 				local padX = 6
 				local gapX = 5
-				local rowH = 35
 				local row1Count = math.ceil(count / 2)
 				local row2Count = count - row1Count
 				local w1 = math.floor((sw - padX * 2 - gapX * (row1Count - 1)) / row1Count)
@@ -2851,7 +3313,7 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 					end
 				end
 			else
-				dockH = if st.IsCompact then 46 else 60
+				dockH = if st.IsTouchDevice then 56 elseif st.IsCompact then 46 else 60
 				local maxDockW = if count <= 3 then 480 else 740
 				local dockW = math.min(maxDockW, sw)
 				dock.Size = UDim2.fromOffset(dockW, dockH)
@@ -2859,7 +3321,7 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 
 				local padX = if st.IsCompact then 6 else 12
 				local gapX = if st.IsCompact then 5 else 8
-				local btnH = dockH - (if st.IsCompact then 10 else 14)
+				local btnH = math.max(if st.IsTouchDevice then 44 else 32, dockH - (if st.IsCompact then 10 else 14))
 				local btnW = math.floor((dockW - padX * 2 - gapX * (count - 1)) / count)
 				for i, entry in ipairs(navBtnList) do
 					entry.Btn.Size = UDim2.fromOffset(btnW, btnH)
@@ -2903,20 +3365,21 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 		end
 
 		-- 3. PANEL HEADER BUTTON (◀ BACK on Story/RaceHub vs X close on Garage/Shop)
+		local closeH = if st.IsTouchDevice then 44 else 34
 		if modalMode then
-			closePanelBtn.Size = UDim2.fromOffset(82, 34)
-			closePanelBtn.Position = UDim2.new(1, -90, 0, 7)
+			closePanelBtn.Size = UDim2.fromOffset(88, closeH)
+			closePanelBtn.Position = UDim2.new(1, -94, 0, 4)
 			closePanelBtn.Text = "◀ BACK"
 			closePanelBtn.TextSize = 12
 			closePanelBtn.BackgroundColor3 = Color3.fromRGB(54, 66, 94)
-			panelTitle.Size = UDim2.new(1, -108, 0, 36)
+			panelTitle.Size = UDim2.new(1, -112, 0, 36)
 		else
-			closePanelBtn.Size = UDim2.fromOffset(36, 34)
-			closePanelBtn.Position = UDim2.new(1, -44, 0, 7)
+			closePanelBtn.Size = UDim2.fromOffset(closeH, closeH)
+			closePanelBtn.Position = UDim2.new(1, -(closeH + 6), 0, 4)
 			closePanelBtn.Text = "X"
 			closePanelBtn.TextSize = 16
 			closePanelBtn.BackgroundColor3 = Color3.fromRGB(48, 54, 72)
-			panelTitle.Size = UDim2.new(1, -56, 0, 36)
+			panelTitle.Size = UDim2.new(1, -(closeH + 18), 0, 36)
 		end
 
 		-- 4. ADAPTIVE PANEL (Centered Full-Height Hub for Story/RaceHub; Side Slide-Over / Portrait Sheet for Garage/Shop)
@@ -2964,15 +3427,13 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 			local bH = math.min(470, sh - 16)
 			bracketBox.Size = UDim2.fromOffset(bW, bH)
 			bracketScale.Scale = 1
-			bracketContent.Size = UDim2.new(1, -24, 1, -134)
-			bracketContent.Position = UDim2.fromOffset(12, 66)
-			bracketContent.CanvasSize = UDim2.fromOffset(728, 0)
+			bracketContent.Size = UDim2.new(1, -24, 1, -162)
+			bracketContent.Position = UDim2.fromOffset(12, 94)
 		else
 			bracketBox.Size = UDim2.fromOffset(760, 470)
 			bracketScale.Scale = math.clamp(math.min((sw - 14) / 760, (sh - 14) / 470), 0.52, 1.0)
-			bracketContent.Size = UDim2.new(1, -32, 0, 328)
-			bracketContent.Position = UDim2.fromOffset(16, 68)
-			bracketContent.CanvasSize = UDim2.fromOffset(0, 0)
+			bracketContent.Size = UDim2.new(1, -32, 0, 302)
+			bracketContent.Position = UDim2.fromOffset(16, 94)
 		end
 	end
 
@@ -3095,7 +3556,7 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 			selectedStoryChapterIdx = ((selectedStoryChapterIdx - 1 + delta) % count) + 1
 			renderActivePanel()
 		elseif activeTab == "RACE" then
-			local subs: { "LEAGUES" | "QUICK" | "TOURNAMENTS" } = { "LEAGUES", "QUICK", "TOURNAMENTS" }
+			local subs: { "LEAGUES" | "QUICK" | "TOURNAMENTS" | "GHOSTS" } = { "LEAGUES", "QUICK", "TOURNAMENTS", "GHOSTS" }
 			local curIdx = table.find(subs, selectedRaceSubTab) or 1
 			selectedRaceSubTab = subs[((curIdx - 1 + delta) % #subs) + 1]
 			renderActivePanel()
@@ -3180,6 +3641,17 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 
 	function api.SetTournamentState(bracket: any?, openModal: boolean?)
 		activeTournament = bracket
+		if bracket then
+			if bracket.Status ~= "ACTIVE" then
+				bracketViewSide = "GRAND_FINALS"
+			elseif bracket.ActiveBracketSide == "LOSERS" then
+				bracketViewSide = "LOSERS"
+			elseif bracket.ActiveBracketSide == "GRAND_FINALS" then
+				bracketViewSide = "GRAND_FINALS"
+			else
+				bracketViewSide = "WINNERS"
+			end
+		end
 		if openModal and bracket then
 			renderBracketModal()
 			bracketBackdrop.Visible = true
@@ -3191,6 +3663,25 @@ function GarageUI.Create(playerGui: PlayerGui, callbacks: GarageCallbacks)
 		end
 		if panel.Visible and activeTab == "RACE" then
 			renderActivePanel()
+		end
+	end
+
+	function api.SetTournamentReplays(replays: { any }?)
+		savedReplays = if type(replays) == "table" then replays else {}
+		if panel.Visible and activeTab == "RACE" and selectedRaceSubTab == "TOURNAMENTS" then
+			renderActivePanel()
+		end
+		if bracketBackdrop.Visible then
+			renderBracketModal()
+		end
+	end
+
+	function api.SetCommunityGhosts(trackId: string, distanceName: string, list: { any }?)
+		if trackId == selectedTrackId and distanceName == selectedDistance then
+			communityGhosts = if type(list) == "table" then list else {}
+			if panel.Visible and activeTab == "RACE" and selectedRaceSubTab == "GHOSTS" then
+				renderActivePanel()
+			end
 		end
 	end
 

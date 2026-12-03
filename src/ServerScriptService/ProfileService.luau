@@ -1,19 +1,32 @@
 --!strict
 -- ProfileService.luau
--- Server-side player persistence with Schema v2 (per-car GarageSlots),
--- lossless v1 -> v2 migration, atomic UpdateAsync saving, and leaderstats sync.
+-- Server-side player persistence with Schema v4:
+-- - Field-level validation & in-place repair + FNV-1a critical checksums (Phase 1)
+-- - Exponential backoff retries (fast on shutdown, up to 30s on autosave) (Phase 2)
+-- - Offline Safe-Mode on load failure (never overwrites real saves + HUD banner) (Phase 2)
+-- - Cross-server JobId session locking + revision compare-and-swap auto-merge (Phase 2)
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local DataStoreService = game:GetService("DataStoreService")
 
 local Modules = ReplicatedStorage:WaitForChild("Modules")
+local Remotes = ReplicatedStorage:WaitForChild("Remotes")
 local GameConfig = require(Modules:WaitForChild("GameConfig"))
+local SchemaV4 = require(Modules:WaitForChild("Data"):WaitForChild("SchemaV4"))
+local ProfileMigration = require(script.Parent:WaitForChild("ProfileMigration"))
+
+local DataStoreStatusRemote = Remotes:FindFirstChild("DataStoreStatus") :: RemoteEvent?
 
 local ProfileService = {}
 
--- Keep v1 DataStore name so existing player profiles migrate seamlessly to Schema v2
+-- Keep v1 DataStore name so existing player profiles migrate seamlessly to Schema v4
 local DATASTORE_NAME = "PixelDragRacer_Profile_v1"
+local SESSION_LOCK_TTL = 180 -- seconds before a crashed server's session lock is considered stale
+local MAX_RETRIES_PER_OP = 3
+local MAX_AUTOSAVE_BACKOFF = 30
+local SERVER_JOB_ID = if game.JobId ~= "" then game.JobId else ("Studio_" .. tostring(os.time()))
+
 local profileStore: DataStore? = nil
 do
 	local ok, store = pcall(function()
@@ -22,258 +35,200 @@ do
 	if ok then
 		profileStore = store
 	else
-		warn("[ProfileService] DataStore unavailable (local Studio without API access). Progress lasts for this session.")
+		warn("[ProfileService] DataStore unavailable (local Studio without API access). Entering Offline Safe-Mode.")
 	end
 end
+
+type RetryEntry = {
+	nextAttempt: number,
+	backoffSec: number,
+	attempts: number,
+}
 
 local playerProfiles: { [number]: any } = {}
 local dirtyProfiles: { [number]: boolean } = {}
 local activeSaves: { [number]: boolean } = {}
+local readOnlyOffline: { [number]: boolean } = {}
+local loadedRevisions: { [number]: number } = {}
+local retryQueue: { [number]: RetryEntry } = {}
+local lastMigrationReports: { [number]: any } = {}
 
 ---------------------------------------------------------------------
--- UTILITIES
+-- STATUS BROADCAST & RETRY HELPERS
 ---------------------------------------------------------------------
-local function deepCopy(t: any): any
-	if type(t) ~= "table" then
-		return t
+local function notifyDataStoreStatus(player: Player, status: string, message: string)
+	if not DataStoreStatusRemote then
+		DataStoreStatusRemote = Remotes:FindFirstChild("DataStoreStatus") :: RemoteEvent?
 	end
-	local copy = {}
-	for k, v in pairs(t) do
-		copy[k] = deepCopy(v)
-	end
-	return copy
-end
-
-ProfileService.DeepCopy = deepCopy
-
-local function fillMissing(target: { [any]: any }, defaults: { [any]: any })
-	for k, v in pairs(defaults) do
-		if target[k] == nil then
-			target[k] = deepCopy(v)
-		elseif type(v) == "table" and type(target[k]) == "table" then
-			fillMissing(target[k], v)
-		end
+	if DataStoreStatusRemote and player.Parent == Players then
+		DataStoreStatusRemote:FireClient(player, {
+			Status = status,
+			Message = message,
+		})
 	end
 end
 
-local function reconcileCarSlot(carId: string, rawSlot: any): any
-	local defSlot = GameConfig.CreateDefaultCarSlot(carId)
-	if type(rawSlot) ~= "table" then
-		return defSlot
+-- Exponential backoff retry helper: 1s -> 2s -> 4s (max 3 retries)
+local function executeWithRetry(label: string, fn: () -> any, isShutdown: boolean?): (boolean, any)
+	local delaySec = 1
+	local maxAttempts = MAX_RETRIES_PER_OP
+	local lastErr: any = nil
+
+	for attempt = 1, maxAttempts do
+		local ok, result = pcall(fn)
+		if ok then
+			return true, result
+		end
+		lastErr = result
+		if attempt < maxAttempts then
+			warn(
+				string.format(
+					"[ProfileService] %s failed (attempt %d/%d): %s — retrying in %ds",
+					label,
+					attempt,
+					maxAttempts,
+					tostring(result),
+					delaySec
+				)
+			)
+			task.wait(delaySec)
+			local cap = if isShutdown then 4 else MAX_AUTOSAVE_BACKOFF
+			delaySec = math.min(delaySec * 2, cap)
+		end
 	end
 
-	local slot = deepCopy(rawSlot)
-	fillMissing(slot, defSlot)
+	return false, lastErr
+end
 
-	-- Ensure every stock upgrade is always owned and every category has a valid equipped part
-	for _, cat in ipairs(GameConfig.UPGRADE_CATEGORIES) do
-		local list = GameConfig.UPGRADES[cat]
-		if list and list[1] then
-			local stockId = list[1].Id
-			slot.OwnedUpgrades[stockId] = true
+-- Non-conflicting field auto-merge when remote DataStore revision advanced ahead of our loaded revision
+local function mergeRemoteChanges(snapshot: { [string]: any }, remote: { [string]: any })
+	if type(remote) ~= "table" then
+		return
+	end
 
-			local eqId = slot.Equipped[cat]
-			if type(eqId) ~= "string" or not GameConfig.FindUpgrade(cat, eqId) or not slot.OwnedUpgrades[eqId] then
-				slot.Equipped[cat] = stockId
+	-- Union OwnedCars & GarageSlots + OwnedUpgrades
+	if type(remote.GarageSlots) == "table" and type(snapshot.GarageSlots) == "table" then
+		for carId, rSlot in pairs(remote.GarageSlots) do
+			if type(carId) == "string" and type(rSlot) == "table" then
+				local lSlot = snapshot.GarageSlots[carId]
+				if not lSlot then
+					snapshot.GarageSlots[carId] = SchemaV4.DeepCopy(rSlot)
+					if type(snapshot.OwnedCars) == "table" then
+						snapshot.OwnedCars[carId] = true
+					end
+				elseif type(lSlot) == "table" then
+					if type(rSlot.OwnedUpgrades) == "table" and type(lSlot.OwnedUpgrades) == "table" then
+						for upgId, owned in pairs(rSlot.OwnedUpgrades) do
+							if owned == true then
+								lSlot.OwnedUpgrades[upgId] = true
+							end
+						end
+					end
+					if type(rSlot.BestQuarterET) == "number" and rSlot.BestQuarterET < (lSlot.BestQuarterET or 99.999) then
+						lSlot.BestQuarterET = rSlot.BestQuarterET
+					end
+					if type(rSlot.BestEighthET) == "number" and rSlot.BestEighthET < (lSlot.BestEighthET or 99.999) then
+						lSlot.BestEighthET = rSlot.BestEighthET
+					end
+					if type(rSlot.BestTrapMPH) == "number" and rSlot.BestTrapMPH > (lSlot.BestTrapMPH or 0) then
+						lSlot.BestTrapMPH = rSlot.BestTrapMPH
+					end
+				end
 			end
 		end
 	end
 
-	-- Clamp cosmetics (respecting Suspension stance range + Phase 2 liveries/underglow/tire lettering)
-	if type(slot.Cosmetics.Paint) ~= "table" or #slot.Cosmetics.Paint < 3 then
-		slot.Cosmetics.Paint = deepCopy(defSlot.Cosmetics.Paint)
+	-- Best career records (min ET, max MPH/Wins)
+	if type(remote.Stats) == "table" and type(snapshot.Stats) == "table" then
+		for _, etKey in ipairs({ "BestQuarterET", "BestEighthET", "BestHalfET", "BestMileET" }) do
+			local rv = remote.Stats[etKey]
+			if type(rv) == "number" and rv > 0 and rv < (snapshot.Stats[etKey] or 99.999) then
+				snapshot.Stats[etKey] = rv
+			end
+		end
+		if type(remote.Stats.BestTrapMPH) == "number" and remote.Stats.BestTrapMPH > (snapshot.Stats.BestTrapMPH or 0) then
+			snapshot.Stats.BestTrapMPH = remote.Stats.BestTrapMPH
+		end
+		for _, maxKey in ipairs({ "Wins", "Losses", "TournamentsWon" }) do
+			local rv = remote.Stats[maxKey]
+			if type(rv) == "number" and rv > (snapshot.Stats[maxKey] or 0) then
+				snapshot.Stats[maxKey] = rv
+			end
+		end
 	end
-	if type(slot.Cosmetics.RimColor) ~= "table" or #slot.Cosmetics.RimColor < 3 then
-		slot.Cosmetics.RimColor = deepCopy(defSlot.Cosmetics.RimColor)
-	end
-	if type(slot.Cosmetics.Spoiler) ~= "string" or not GameConfig.FindSpoilerById(slot.Cosmetics.Spoiler) then
-		slot.Cosmetics.Spoiler = defSlot.Cosmetics.Spoiler
-	end
-	if type(slot.Cosmetics.Livery) ~= "string" or not GameConfig.FindLiveryByCode(slot.Cosmetics.Livery) then
-		slot.Cosmetics.Livery = "none"
-	end
-	slot.Cosmetics.UnderglowEnabled = slot.Cosmetics.UnderglowEnabled == true
-	if type(slot.Cosmetics.UnderglowColor) ~= "table" or #slot.Cosmetics.UnderglowColor < 3 then
-		slot.Cosmetics.UnderglowColor = deepCopy(defSlot.Cosmetics.UnderglowColor)
-	end
-	if type(slot.Cosmetics.TireLettering) ~= "string" or not GameConfig.FindTireLetteringByCode(slot.Cosmetics.TireLettering) then
-		slot.Cosmetics.TireLettering = "none"
-	end
-	if type(slot.Cosmetics.SmokeColor) ~= "string" or not GameConfig.FindSmokeColorByCode(slot.Cosmetics.SmokeColor) then
-		slot.Cosmetics.SmokeColor = "default"
-	end
-	if type(slot.Cosmetics.FlameColor) ~= "string" or not GameConfig.FindFlameColorByCode(slot.Cosmetics.FlameColor) then
-		slot.Cosmetics.FlameColor = "default"
-	end
-	local susPart = GameConfig.GetUpgrade("Suspension", slot.Equipped.Suspension or "sus_0")
-	local minRH = if susPart and susPart.StanceMin then susPart.StanceMin else -0.45
-	local maxRH = if susPart and susPart.StanceMax then susPart.StanceMax else 0.35
-	slot.Cosmetics.RideHeight = math.clamp(tonumber(slot.Cosmetics.RideHeight) or 0, minRH, maxRH)
 
-	-- Clamp gear ratios & 2-Step Launch Control RPM
-	for g = 1, 6 do
-		local gKey = "G" .. tostring(g)
-		local val = tonumber(slot.Tuning[gKey]) or GameConfig.DEFAULT_GEAR_RATIOS[gKey]
-		slot.Tuning[gKey] = math.clamp(val, 0.45, 5.0)
+	-- Union ProcessedReceipts & OwnedPasses (never lose real Robux purchases!)
+	if type(remote.Monetization) == "table" and type(snapshot.Monetization) == "table" then
+		if type(remote.Monetization.ProcessedReceipts) == "table" and type(snapshot.Monetization.ProcessedReceipts) == "table" then
+			for rid, v in pairs(remote.Monetization.ProcessedReceipts) do
+				if v then
+					snapshot.Monetization.ProcessedReceipts[rid] = v
+				end
+			end
+		end
+		if type(remote.Monetization.OwnedPasses) == "table" and type(snapshot.Monetization.OwnedPasses) == "table" then
+			for passKey, owned in pairs(remote.Monetization.OwnedPasses) do
+				if owned == true then
+					snapshot.Monetization.OwnedPasses[passKey] = true
+				end
+			end
+		end
 	end
-	slot.Tuning.FinalDrive = math.clamp(
-		tonumber(slot.Tuning.FinalDrive) or GameConfig.DEFAULT_GEAR_RATIOS.FinalDrive,
-		2.0,
-		5.5
-	)
-	local rawTwoStep = math.floor(tonumber(slot.Tuning.TwoStepRPM) or 0)
-	slot.Tuning.TwoStepRPM = if rawTwoStep >= 2500 then math.clamp(rawTwoStep, 2500, 10500) else 0
 
-	slot.BestQuarterET = tonumber(slot.BestQuarterET) or 99.999
-	slot.BestEighthET = tonumber(slot.BestEighthET) or 99.999
-	slot.BestTrapMPH = tonumber(slot.BestTrapMPH) or 0
+	-- Union Story unlocks/completions/collectibles & Retention redeemed codes
+	if type(remote.Story) == "table" and type(snapshot.Story) == "table" then
+		for _, mapKey in ipairs({ "CompletedEvents", "UnlockedTracks", "ClaimedBossCars", "Collectibles", "SeenCutscenes" }) do
+			if type(remote.Story[mapKey]) == "table" and type(snapshot.Story[mapKey]) == "table" then
+				for k, v in pairs(remote.Story[mapKey]) do
+					if v == true then
+						snapshot.Story[mapKey][k] = true
+					end
+				end
+			end
+		end
+		if type(remote.Story.CurrentChapter) == "number" and remote.Story.CurrentChapter > (snapshot.Story.CurrentChapter or 1) then
+			snapshot.Story.CurrentChapter = remote.Story.CurrentChapter
+		end
+	end
 
-	return slot
+	if type(remote.Retention) == "table" and type(snapshot.Retention) == "table" then
+		if type(remote.Retention.RedeemedCodes) == "table" and type(snapshot.Retention.RedeemedCodes) == "table" then
+			for code, v in pairs(remote.Retention.RedeemedCodes) do
+				if v == true then
+					snapshot.Retention.RedeemedCodes[code] = true
+				end
+			end
+		end
+	end
 end
 
 ---------------------------------------------------------------------
--- SCHEMA V1 -> V2 MIGRATION & RECONCILIATION
+-- UTILITIES & VALIDATION
 ---------------------------------------------------------------------
-function ProfileService.MigrateAndReconcile(saved: any): any
-	local def = GameConfig.CreateDefaultProfile()
-	if type(saved) ~= "table" then
-		return def
+ProfileService.DeepCopy = SchemaV4.DeepCopy
+
+function ProfileService.ValidateProfile(profile: any): (boolean, string?)
+	local _isHealthy, _repairedCount, fatalErr = SchemaV4.ValidateAndRepair(profile)
+	if fatalErr then
+		return false, fatalErr
 	end
+	return true, nil
+end
 
-	local data = deepCopy(saved)
-	local version = tonumber(data.SchemaVersion) or 1
+function ProfileService.MigrateAndReconcile(saved: any, playerLabel: string?): (any, any)
+	return ProfileMigration.MigrateAndReconcile(saved, playerLabel)
+end
 
-	-- Lossless v1 -> v2 migration: lift flat OwnedUpgrades/Equipped/Cosmetics/Tuning into per-car GarageSlots
-	if version < 2 or type(data.GarageSlots) ~= "table" then
-		local v1OwnedCars = if type(data.OwnedCars) == "table" then data.OwnedCars else { civic_92 = true }
-		local v1Selected = if type(data.SelectedCar) == "string" and GameConfig.FindCarById(data.SelectedCar)
-			then data.SelectedCar
-			else "civic_92"
-		v1OwnedCars[v1Selected] = true
-		v1OwnedCars.civic_92 = true
+function ProfileService.DryRunMigration(saved: any): (boolean, any, any)
+	return ProfileMigration.DryRunValidate(saved)
+end
 
-		local garageSlots: { [string]: any } = {}
-		for carId, isOwned in pairs(v1OwnedCars) do
-			if isOwned == true and GameConfig.FindCarById(carId) then
-				local slot = GameConfig.CreateDefaultCarSlot(carId)
-				-- Preserve all v1 paid parts & gear tuning on every car owned in v1 so nothing is lost
-				if type(data.OwnedUpgrades) == "table" then
-					for upgId, owned in pairs(data.OwnedUpgrades) do
-						if owned == true then
-							slot.OwnedUpgrades[upgId] = true
-						end
-					end
-				end
-				if type(data.Equipped) == "table" then
-					for cat, eqId in pairs(data.Equipped) do
-						slot.Equipped[cat] = eqId
-					end
-				end
-				if type(data.Tuning) == "table" then
-					for k, v in pairs(data.Tuning) do
-						slot.Tuning[k] = v
-					end
-				end
-				if type(data.Cosmetics) == "table" then
-					if carId == v1Selected then
-						slot.Cosmetics = deepCopy(data.Cosmetics)
-					else
-						if type(data.Cosmetics.RimColor) == "table" then
-							slot.Cosmetics.RimColor = deepCopy(data.Cosmetics.RimColor)
-						end
-						if type(data.Cosmetics.Spoiler) == "string" then
-							slot.Cosmetics.Spoiler = data.Cosmetics.Spoiler
-						end
-						if type(data.Cosmetics.RideHeight) == "number" then
-							slot.Cosmetics.RideHeight = data.Cosmetics.RideHeight
-						end
-					end
-				end
-				if carId == v1Selected and type(data.Stats) == "table" then
-					slot.BestQuarterET = tonumber(data.Stats.BestQuarterET) or 99.999
-					slot.BestEighthET = tonumber(data.Stats.BestEighthET) or 99.999
-					slot.BestTrapMPH = tonumber(data.Stats.BestTrapMPH) or 0
-				end
-				garageSlots[carId] = reconcileCarSlot(carId, slot)
-			end
-		end
+function ProfileService.GetLastMigrationReport(player: Player): any?
+	return lastMigrationReports[player.UserId]
+end
 
-		data.GarageSlots = garageSlots
-		data.OwnedCars = {}
-		for carId in pairs(garageSlots) do
-			data.OwnedCars[carId] = true
-		end
-		data.SelectedCar = v1Selected
-		data.SchemaVersion = GameConfig.PROFILE_SCHEMA_VERSION
-
-		-- Clean up legacy flat fields
-		data.Equipped = nil
-		data.OwnedUpgrades = nil
-		data.Cosmetics = nil
-		data.Tuning = nil
-	end
-
-	-- Reconcile top-level Schema v2 fields
-	data.SchemaVersion = GameConfig.PROFILE_SCHEMA_VERSION
-	data.Cash = math.max(0, math.floor(tonumber(data.Cash) or def.Cash))
-	fillMissing(data, def)
-
-	-- Synchronize OwnedCars <-> GarageSlots and validate every slot
-	local validSlots: { [string]: any } = {}
-	if type(data.GarageSlots) == "table" then
-		for carId, rawSlot in pairs(data.GarageSlots) do
-			if GameConfig.FindCarById(carId) then
-				validSlots[carId] = reconcileCarSlot(carId, rawSlot)
-			end
-		end
-	end
-	if type(data.OwnedCars) == "table" then
-		for carId, owned in pairs(data.OwnedCars) do
-			if owned == true and GameConfig.FindCarById(carId) and not validSlots[carId] then
-				validSlots[carId] = GameConfig.CreateDefaultCarSlot(carId)
-			end
-		end
-	end
-
-	-- Guarantee at least one owned car
-	if next(validSlots) == nil then
-		validSlots.civic_92 = GameConfig.CreateDefaultCarSlot("civic_92", "ducktail")
-	end
-
-	data.GarageSlots = validSlots
-	data.OwnedCars = {}
-	for carId in pairs(validSlots) do
-		data.OwnedCars[carId] = true
-	end
-
-	if type(data.SelectedCar) ~= "string" or not validSlots[data.SelectedCar] then
-		if validSlots.civic_92 then
-			data.SelectedCar = "civic_92"
-		else
-			local firstCarId = next(validSlots)
-			data.SelectedCar = firstCarId or "civic_92"
-		end
-	end
-
-	-- Always keep starter track unlocked
-	data.Story.UnlockedTracks.alpine_highway = true
-
-	-- Ensure Schema v3 Retention / Monetization / Season invariants
-	if (tonumber(data.Retention.FirstJoinUnix) or 0) <= 0 then
-		data.Retention.FirstJoinUnix = os.time()
-	end
-	data.Monetization.CrateKeys = math.max(0, math.floor(tonumber(data.Monetization.CrateKeys) or 0))
-	data.Monetization.CratesOpened = math.max(0, math.floor(tonumber(data.Monetization.CratesOpened) or 0))
-	data.Season.XP = math.max(0, math.floor(tonumber(data.Season.XP) or 0))
-	if data.Season.SeasonId ~= GameConfig.RETENTION.SEASON.Id then
-		data.Season.SeasonId = GameConfig.RETENTION.SEASON.Id
-		data.Season.XP = 0
-		data.Season.PremiumUnlocked = false
-		data.Season.ClaimedFree = {}
-		data.Season.ClaimedPremium = {}
-	end
-
-	return data
+function ProfileService.IsOfflineSafeMode(player: Player): boolean
+	return readOnlyOffline[player.UserId] == true
 end
 
 ---------------------------------------------------------------------
@@ -318,16 +273,66 @@ end
 -- LOAD / SAVE / ACCESS
 ---------------------------------------------------------------------
 function ProfileService.LoadProfile(player: Player): any
-	local profile = GameConfig.CreateDefaultProfile()
+	local userId = player.UserId
+	local profile = SchemaV4.CreateDefaultProfile()
+	local migrationReport: any = nil
+	local isOffline = false
+	local key = "u_" .. tostring(userId)
+
 	if profileStore then
-		local ok, rawData = pcall(function()
-			return profileStore:GetAsync("u_" .. tostring(player.UserId))
-		end)
-		if ok and rawData ~= nil then
-			profile = ProfileService.MigrateAndReconcile(rawData)
+		local ok, rawData = executeWithRetry("GetAsync(" .. player.Name .. ")", function()
+			return (profileStore :: DataStore):GetAsync(key)
+		end, false)
+
+		if ok and type(rawData) == "table" then
+			-- Respect active cross-server session lock briefly in case the prior server is finishing PlayerRemoving
+			local lock = rawData._SessionLock
+			if type(lock) == "table" and lock.JobId ~= SERVER_JOB_ID then
+				local lockAge = os.time() - (tonumber(lock.Timestamp) or 0)
+				if lockAge >= 0 and lockAge < SESSION_LOCK_TTL then
+					warn(
+						string.format(
+							"[ProfileService] Active session lock on %s from %s (age %ds) — waiting 1.5s for release.",
+							player.Name,
+							tostring(lock.JobId),
+							lockAge
+						)
+					)
+					task.wait(1.5)
+					local ok2, rawData2 = executeWithRetry("GetAsyncLockRecheck(" .. player.Name .. ")", function()
+						return (profileStore :: DataStore):GetAsync(key)
+					end, false)
+					if ok2 and rawData2 ~= nil then
+						rawData = rawData2
+					end
+				end
+			end
+
+			rawData = SchemaV4.UnpackFromStorage(rawData)
+			local migrated, report = ProfileMigration.MigrateAndReconcile(rawData, player.Name)
+			migrationReport = report
+			if report.FatalError then
+				warn("[ProfileService] Fatal load corruption for " .. player.Name .. ": " .. tostring(report.FatalError))
+				isOffline = true -- Protect existing DataStore record from accidental overwrite!
+			else
+				profile = migrated
+				if report.RepairedCount > 0 then
+					warn(
+						string.format(
+							"[ProfileService] Repaired %d profile field(s) for %s: %s",
+							report.RepairedCount,
+							player.Name,
+							table.concat(report.RepairNotes, "; ")
+						)
+					)
+				end
+			end
 		elseif not ok then
-			warn("[ProfileService] GetAsync failed for " .. player.Name .. ": " .. tostring(rawData))
+			warn("[ProfileService] GetAsync failed after retries for " .. player.Name .. ": " .. tostring(rawData) .. " — entering Offline Safe-Mode.")
+			isOffline = true
 		end
+	else
+		isOffline = true
 	end
 
 	if (tonumber(profile.Retention.FirstJoinUnix) or 0) <= 0 then
@@ -338,7 +343,6 @@ function ProfileService.LoadProfile(player: Player): any
 	local isAdmin = GameConfig.ADMIN.IsAdmin(player)
 	profile.IsAdmin = isAdmin
 	if isAdmin then
-		-- Unlock all tracks, gamepasses, Season Pass Premium & grant the Admin-Only 911!
 		for _, trk in ipairs(GameConfig.TRACKS) do
 			profile.Story.UnlockedTracks[trk.Id] = true
 		end
@@ -347,7 +351,6 @@ function ProfileService.LoadProfile(player: Player): any
 		profile.Monetization.OwnedPasses.CustomFlex = true
 		profile.Season.PremiumUnlocked = true
 	else
-		-- Safety guard: strip any AdminExclusive car if a non-admin somehow holds it
 		for carId in pairs(profile.GarageSlots) do
 			local cDef = GameConfig.FindCarById(carId)
 			if cDef and cDef.AdminExclusive then
@@ -357,18 +360,24 @@ function ProfileService.LoadProfile(player: Player): any
 		end
 		if not profile.GarageSlots[profile.SelectedCar] then
 			if not profile.GarageSlots.civic_92 then
-				profile.GarageSlots.civic_92 = GameConfig.CreateDefaultCarSlot("civic_92", "ducktail")
+				profile.GarageSlots.civic_92 = SchemaV4.CreateDefaultCarSlot("civic_92", "ducktail")
 				profile.OwnedCars.civic_92 = true
 			end
 			profile.SelectedCar = next(profile.GarageSlots) or "civic_92"
 		end
 	end
 
-	playerProfiles[player.UserId] = profile
-	dirtyProfiles[player.UserId] = false
+	profile._Checksum = SchemaV4.ComputeCriticalChecksum(profile)
+	profile._ReadOnlyOffline = if isOffline then true else nil
+
+	playerProfiles[userId] = profile
+	readOnlyOffline[userId] = isOffline
+	loadedRevisions[userId] = tonumber(profile._SaveRev) or 0
+	dirtyProfiles[userId] = (not isOffline)
+		and (migrationReport ~= nil and (migrationReport.FromVersion < SchemaV4.VERSION or migrationReport.RepairedCount > 0))
+	lastMigrationReports[userId] = migrationReport
 
 	if isAdmin then
-		-- Grant Admin-Only 911 GT2 RS automatically on join (auto-select on first unlock!)
 		local adminCarId = GameConfig.ADMIN.ADMIN_CAR_ID
 		if adminCarId and not profile.GarageSlots[adminCarId] then
 			ProfileService.GrantCar(player, adminCarId, true)
@@ -376,6 +385,17 @@ function ProfileService.LoadProfile(player: Player): any
 	end
 
 	ProfileService.UpdateLeaderstats(player, profile)
+
+	if isOffline then
+		task.defer(function()
+			notifyDataStoreStatus(player, "OFFLINE_SAFE", "OFFLINE SAFE-MODE — SAVES PAUSED")
+		end)
+	else
+		task.defer(function()
+			notifyDataStoreStatus(player, "ONLINE", "")
+		end)
+	end
+
 	return profile
 end
 
@@ -383,8 +403,6 @@ function ProfileService.HasDataStore(): boolean
 	return profileStore ~= nil
 end
 
--- Grants a car with its factory DefaultCosmetics / BossCosmetics if not already owned.
--- Returns true if newly granted, false if already owned.
 function ProfileService.GrantCar(player: Player, carId: string, autoSelect: boolean?): boolean
 	local car = GameConfig.FindCarById(carId)
 	if not car then
@@ -394,10 +412,10 @@ function ProfileService.GrantCar(player: Player, carId: string, autoSelect: bool
 	if profile.GarageSlots[carId] then
 		return false
 	end
-	local newSlot = GameConfig.CreateDefaultCarSlot(carId)
+	local newSlot = SchemaV4.CreateDefaultCarSlot(carId)
 	if type(car.BossCosmetics) == "table" then
 		for ck, cv in pairs(car.BossCosmetics) do
-			newSlot.Cosmetics[ck] = deepCopy(cv)
+			(newSlot.Cosmetics :: any)[ck] = SchemaV4.DeepCopy(cv)
 		end
 	end
 	profile.GarageSlots[carId] = newSlot
@@ -422,7 +440,7 @@ function ProfileService.GetActiveSlot(player: Player): (any, any, string)
 	local carId = profile.SelectedCar
 	local slot = profile.GarageSlots[carId]
 	if not slot then
-		slot = GameConfig.CreateDefaultCarSlot(carId)
+		slot = SchemaV4.CreateDefaultCarSlot(carId)
 		profile.GarageSlots[carId] = slot
 		profile.OwnedCars[carId] = true
 	end
@@ -430,57 +448,174 @@ function ProfileService.GetActiveSlot(player: Player): (any, any, string)
 end
 
 function ProfileService.GetSnapshot(player: Player): any
-	return deepCopy(ProfileService.GetProfile(player))
+	local snap = SchemaV4.DeepCopy(ProfileService.GetProfile(player))
+	-- On-demand telemetry loading: omit heavy replay sample arrays from frequent profile sync payloads
+	if type(snap) == "table" and type(snap.TournamentReplays) == "table" then
+		snap.TournamentReplayCount = #snap.TournamentReplays
+		snap.TournamentReplays = {}
+	end
+	return snap
 end
 
 function ProfileService.MarkDirty(player: Player)
 	dirtyProfiles[player.UserId] = true
 end
 
-function ProfileService.SaveProfile(player: Player): boolean
+export type SaveOptions = {
+	ReleaseLock: boolean?,
+	IsShutdown: boolean?,
+}
+
+function ProfileService.SaveProfile(player: Player, opts: SaveOptions?): boolean
 	local userId = player.UserId
 	local profile = playerProfiles[userId]
 	if not profile or not profileStore then
+		return false
+	end
+	-- Offline Safe-Mode guard: NEVER overwrite a player's real DataStore save if initial load failed!
+	if readOnlyOffline[userId] then
 		return false
 	end
 	if activeSaves[userId] then
 		return false
 	end
 
+	local releaseLock = if opts and opts.ReleaseLock == true then true else false
+	local isShutdown = if opts and opts.IsShutdown == true then true else false
+
+	-- Field-level validate & repair in-place; NEVER wipe player data to default on failure!
+	local _isHealthy, repairedCount, fatalErr, repairNotes = SchemaV4.ValidateAndRepair(profile)
+	if fatalErr then
+		warn(
+			string.format(
+				"[ProfileService] Aborting save for %s due to catastrophic corruption: %s",
+				player.Name,
+				fatalErr
+			)
+		)
+		return false
+	end
+	if repairedCount > 0 then
+		warn(
+			string.format(
+				"[ProfileService] Auto-repaired %d field(s) before saving for %s: %s",
+				repairedCount,
+				player.Name,
+				table.concat(repairNotes, "; ")
+			)
+		)
+	end
+
 	activeSaves[userId] = true
-	local snapshot = deepCopy(profile)
+	local snapshot = SchemaV4.DeepCopy(profile)
 	snapshot.IsAdmin = nil -- Transient live flag; never persist admin flag into DataStore
+	snapshot._ReadOnlyOffline = nil
 	snapshot._LastSavedAt = os.time()
 
-	local ok, err = pcall(function()
-		profileStore:UpdateAsync("u_" .. tostring(userId), function(oldData: any)
-			-- Preserve higher SaveRevision if ever needed while committing authoritative in-memory snapshot
-			local prevRev = if type(oldData) == "table" then (tonumber(oldData._SaveRev) or 0) else 0
-			snapshot._SaveRev = prevRev + 1
-			return snapshot
+	local expectedRev = loadedRevisions[userId] or 0
+	local committedRev = expectedRev
+	local mergedConflict = false
+	local key = "u_" .. tostring(userId)
+
+	local ok, err = executeWithRetry("UpdateAsync(" .. player.Name .. ")", function()
+		(profileStore :: DataStore):UpdateAsync(key, function(oldData: any)
+			local unpackedOld = if type(oldData) == "table" then SchemaV4.UnpackFromStorage(oldData) else nil
+			local prevRev = if type(unpackedOld) == "table" then (tonumber(unpackedOld._SaveRev) or 0) else 0
+
+			-- Revision conflict / cross-server lock check -> auto-merge non-conflicting additive fields
+			if type(unpackedOld) == "table" and prevRev > expectedRev then
+				mergedConflict = true
+				mergeRemoteChanges(snapshot, unpackedOld)
+				SchemaV4.ValidateAndRepair(snapshot)
+			end
+
+			committedRev = prevRev + 1
+			snapshot._SaveRev = committedRev
+			snapshot._Checksum = SchemaV4.ComputeCriticalChecksum(snapshot)
+
+			if releaseLock then
+				snapshot._SessionLock = nil
+			else
+				snapshot._SessionLock = {
+					JobId = SERVER_JOB_ID,
+					Timestamp = os.time(),
+				}
+			end
+
+			return SchemaV4.PackForStorage(snapshot)
 		end)
-	end)
+	end, isShutdown)
 
 	activeSaves[userId] = false
+
 	if ok then
+		profile._SaveRev = committedRev
+		profile._Checksum = snapshot._Checksum
+		loadedRevisions[userId] = committedRev
 		dirtyProfiles[userId] = false
+		if retryQueue[userId] then
+			retryQueue[userId] = nil
+			notifyDataStoreStatus(player, "ONLINE", "")
+		end
+		if mergedConflict then
+			warn(
+				string.format(
+					"[ProfileService] Auto-merged revision conflict for %s (rev %d -> %d).",
+					player.Name,
+					expectedRev,
+					committedRev
+				)
+			)
+		end
 		return true
 	else
-		warn("[ProfileService] UpdateAsync failed for " .. player.Name .. ": " .. tostring(err))
+		warn("[ProfileService] UpdateAsync failed after retries for " .. player.Name .. ": " .. tostring(err))
+		if not isShutdown and player.Parent == Players then
+			local prev = retryQueue[userId]
+			local nextBackoff = if prev then math.min(prev.backoffSec * 2, MAX_AUTOSAVE_BACKOFF) else 4
+			retryQueue[userId] = {
+				nextAttempt = os.clock() + nextBackoff,
+				backoffSec = nextBackoff,
+				attempts = (if prev then prev.attempts else 0) + 1,
+			}
+			dirtyProfiles[userId] = true
+			notifyDataStoreStatus(player, "RETRYING", "SYNC RETRYING...")
+		end
 		return false
 	end
 end
 
 function ProfileService.ReleaseProfile(player: Player)
-	ProfileService.SaveProfile(player)
-	playerProfiles[player.UserId] = nil
-	dirtyProfiles[player.UserId] = nil
-	activeSaves[player.UserId] = nil
+	local userId = player.UserId
+	ProfileService.SaveProfile(player, { ReleaseLock = true, IsShutdown = true })
+	playerProfiles[userId] = nil
+	dirtyProfiles[userId] = nil
+	activeSaves[userId] = nil
+	readOnlyOffline[userId] = nil
+	loadedRevisions[userId] = nil
+	retryQueue[userId] = nil
+	lastMigrationReports[userId] = nil
 end
 
 function ProfileService.SaveAll()
-	for _, player in ipairs(Players:GetPlayers()) do
-		ProfileService.SaveProfile(player)
+	local players = Players:GetPlayers()
+	local remaining = #players
+	if remaining == 0 then
+		return
+	end
+	local done = false
+	for _, player in ipairs(players) do
+		task.spawn(function()
+			ProfileService.SaveProfile(player, { ReleaseLock = true, IsShutdown = true })
+			remaining -= 1
+			if remaining <= 0 then
+				done = true
+			end
+		end)
+	end
+	local deadline = os.clock() + 24 -- Stay safely inside Roblox's 30s BindToClose budget
+	while not done and os.clock() < deadline do
+		task.wait(0.1)
 	end
 end
 
@@ -489,7 +624,23 @@ task.spawn(function()
 	while true do
 		task.wait(120)
 		for _, player in ipairs(Players:GetPlayers()) do
-			if dirtyProfiles[player.UserId] then
+			local uid = player.UserId
+			if dirtyProfiles[uid] and not retryQueue[uid] and not readOnlyOffline[uid] then
+				ProfileService.SaveProfile(player)
+			end
+		end
+	end
+end)
+
+-- Exponential backoff background retry worker for failed mid-session saves (checks every 2s)
+task.spawn(function()
+	while true do
+		task.wait(2)
+		local now = os.clock()
+		for _, player in ipairs(Players:GetPlayers()) do
+			local uid = player.UserId
+			local entry = retryQueue[uid]
+			if entry and now >= entry.nextAttempt and not activeSaves[uid] then
 				ProfileService.SaveProfile(player)
 			end
 		end

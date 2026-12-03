@@ -256,6 +256,41 @@ TracksData.LIST = {
 	},
 }
 
+TracksData.WEATHER_OVERRIDES = { "Default", "Clear", "Rain", "Night" }
+
+-- Resolves an effective track table with an optional WeatherOverride ("Default" | "Clear" | "Rain" | "Night").
+-- Rain applies -15% grip (GripMult * 0.85) WITHOUT double-penalizing tracks whose native weather is already Rain.
+function TracksData.ResolveWithWeather(track: any, weatherOverride: string?): any
+	local ov = if type(weatherOverride) == "string" then weatherOverride else "Default"
+	if ov == "Default" or (ov ~= "Clear" and ov ~= "Rain" and ov ~= "Night") then
+		return track
+	end
+	local copy: { [string]: any } = {}
+	for k, v in pairs(track) do
+		copy[k] = v
+	end
+	copy.WeatherOverride = ov
+	local nativeWeather = tostring(track.Weather or "Clear")
+	local baseGrip = tonumber(track.GripMult) or 1.0
+	if ov == "Clear" then
+		copy.Weather = "Clear"
+		copy.IsNightOverride = false
+		if nativeWeather == "Rain" then
+			copy.GripMult = math.min(1.0, math.floor((baseGrip / 0.85) * 100 + 0.5) / 100)
+		end
+	elseif ov == "Rain" then
+		copy.Weather = "Rain"
+		copy.IsNightOverride = false
+		if nativeWeather ~= "Rain" then
+			copy.GripMult = math.floor((baseGrip * 0.85) * 1000 + 0.5) / 1000
+		end
+	elseif ov == "Night" then
+		copy.Weather = if nativeWeather == "Rain" or nativeWeather == "Snow" then nativeWeather else "Clear"
+		copy.IsNightOverride = true
+	end
+	return copy
+end
+
 function TracksData.FindById(trackId: string): any?
 	for _, trk in ipairs(TracksData.LIST) do
 		if trk.Id == trackId then

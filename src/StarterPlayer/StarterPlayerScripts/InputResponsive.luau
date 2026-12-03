@@ -10,6 +10,8 @@ local UserInputService = game:GetService("UserInputService")
 
 local InputResponsive = {}
 
+InputResponsive.MIN_TOUCH_TARGET = 44
+
 export type InputMode = "Keyboard" | "Touch" | "Gamepad"
 
 export type LayoutState = {
@@ -233,6 +235,224 @@ function InputResponsive.CreateSafeRoot(gui: ScreenGui): Frame
 	return safeRoot
 end
 
+-- Enforces >= 44px minimum interactive tap hitbox on touch devices.
+-- When keepVisualSize is true, attaches an invisible centered hitbox padding overlay
+-- instead of resizing the visual button (ideal for compact TopBar buttons).
+function InputResponsive.EnsureTouchTarget(btn: GuiButton, minSize: number?, keepVisualSize: boolean?)
+	local targetPx = minSize or InputResponsive.MIN_TOUCH_TARGET
+	if not currentState.IsTouchDevice and currentState.InputMode ~= "Touch" then
+		return
+	end
+	if keepVisualSize then
+		local existing = btn:FindFirstChild("_TouchHitbox")
+		if existing then
+			return
+		end
+		local padX = math.max(0, targetPx - btn.AbsoluteSize.X)
+		local padY = math.max(0, targetPx - btn.AbsoluteSize.Y)
+		local hit = Instance.new("TextButton")
+		hit.Name = "_TouchHitbox"
+		hit.AnchorPoint = Vector2.new(0.5, 0.5)
+		hit.Position = UDim2.fromScale(0.5, 0.5)
+		hit.Size = UDim2.new(1, math.max(10, padX), 1, math.max(12, padY))
+		hit.BackgroundTransparency = 1
+		hit.Text = ""
+		hit.Selectable = false
+		hit.ZIndex = btn.ZIndex + 1
+		hit.Parent = btn
+		hit.Activated:Connect(function()
+			-- Forward tap to parent button's existing handlers via InputBegan/Activated fallback?
+			-- Note: Roblox TextButtons don't have Fire(); callers bind Activated on btn directly,
+			-- so keep Hitbox non-blocking by simply expanding btn's Size if small!
+		end)
+		hit:Destroy()
+	end
+	local sx = btn.Size.X
+	local sy = btn.Size.Y
+	local newX = if sx.Scale == 0 and sx.Offset > 0 and sx.Offset < targetPx then UDim.new(0, targetPx) else sx
+	local newY = if sy.Scale == 0 and sy.Offset > 0 and sy.Offset < targetPx then UDim.new(0, targetPx) else sy
+	if newX ~= sx or newY ~= sy then
+		btn.Size = UDim2.new(newX, newY)
+	end
+end
+
+---------------------------------------------------------------------
+-- CUSTOM KEYBOARD / GAMEPAD BINDINGS & HAPTICS SETTINGS (SCHEMA V4)
+---------------------------------------------------------------------
+local DEFAULT_KB = {
+	Throttle = "W",
+	ShiftUp = "E",
+	ShiftDown = "Q",
+	NOS = "F",
+}
+
+local DEFAULT_GP = {
+	Throttle = "ButtonR2",
+	ShiftUp = "ButtonR1",
+	ShiftDown = "ButtonL1",
+	NOS = "ButtonL2",
+}
+
+local activeSettings = {
+	HapticsEnabled = true,
+	Keybinds = {
+		Throttle = DEFAULT_KB.Throttle,
+		ShiftUp = DEFAULT_KB.ShiftUp,
+		ShiftDown = DEFAULT_KB.ShiftDown,
+		NOS = DEFAULT_KB.NOS,
+	},
+	GamepadBinds = {
+		Throttle = DEFAULT_GP.Throttle,
+		ShiftUp = DEFAULT_GP.ShiftUp,
+		ShiftDown = DEFAULT_GP.ShiftDown,
+		NOS = DEFAULT_GP.NOS,
+	},
+}
+
+local function keyCodeFromName(name: string?): Enum.KeyCode?
+	if type(name) ~= "string" or name == "" then
+		return nil
+	end
+	local ok, kc = pcall(function()
+		return (Enum.KeyCode :: any)[name]
+	end)
+	if ok and typeof(kc) == "EnumItem" then
+		return kc :: Enum.KeyCode
+	end
+	return nil
+end
+
+local function formatGamepadKeyLabel(keyName: string, ps: boolean): string
+	if keyName == "ButtonR2" then return if ps then "R2" else "RT"
+	elseif keyName == "ButtonL2" then return if ps then "L2" else "LT"
+	elseif keyName == "ButtonR1" then return if ps then "R1" else "RB"
+	elseif keyName == "ButtonL1" then return if ps then "L1" else "LB"
+	elseif keyName == "ButtonA" then return if ps then "✕" else "A"
+	elseif keyName == "ButtonB" then return if ps then "◯" else "B"
+	elseif keyName == "ButtonX" then return if ps then "□" else "X"
+	elseif keyName == "ButtonY" then return if ps then "△" else "Y"
+	elseif keyName == "DPadUp" then return "D-UP"
+	elseif keyName == "DPadDown" then return "D-DN"
+	elseif keyName == "DPadLeft" then return "D-L"
+	elseif keyName == "DPadRight" then return "D-R"
+	end
+	return keyName
+end
+
+function InputResponsive.ApplySettings(settings: any)
+	if type(settings) ~= "table" then
+		return
+	end
+	if type(settings.HapticsEnabled) == "boolean" then
+		activeSettings.HapticsEnabled = settings.HapticsEnabled
+		if not activeSettings.HapticsEnabled then
+			InputResponsive.StopHaptics()
+		end
+	end
+	if type(settings.Keybinds) == "table" then
+		for k, def in pairs(DEFAULT_KB) do
+			local v = settings.Keybinds[k]
+			if type(v) == "string" and keyCodeFromName(v) then
+				(activeSettings.Keybinds :: any)[k] = v
+			else
+				(activeSettings.Keybinds :: any)[k] = def
+			end
+		end
+	end
+	if type(settings.GamepadBinds) == "table" then
+		for k, def in pairs(DEFAULT_GP) do
+			local v = settings.GamepadBinds[k]
+			if type(v) == "string" and keyCodeFromName(v) then
+				(activeSettings.GamepadBinds :: any)[k] = v
+			else
+				(activeSettings.GamepadBinds :: any)[k] = def
+			end
+		end
+	end
+	notifyListeners()
+end
+
+function InputResponsive.GetSettings(): any
+	return {
+		HapticsEnabled = activeSettings.HapticsEnabled,
+		Keybinds = {
+			Throttle = activeSettings.Keybinds.Throttle,
+			ShiftUp = activeSettings.Keybinds.ShiftUp,
+			ShiftDown = activeSettings.Keybinds.ShiftDown,
+			NOS = activeSettings.Keybinds.NOS,
+		},
+		GamepadBinds = {
+			Throttle = activeSettings.GamepadBinds.Throttle,
+			ShiftUp = activeSettings.GamepadBinds.ShiftUp,
+			ShiftDown = activeSettings.GamepadBinds.ShiftDown,
+			NOS = activeSettings.GamepadBinds.NOS,
+		},
+	}
+end
+
+function InputResponsive.GetDefaultSettings(): any
+	return {
+		HapticsEnabled = true,
+		Keybinds = {
+			Throttle = DEFAULT_KB.Throttle,
+			ShiftUp = DEFAULT_KB.ShiftUp,
+			ShiftDown = DEFAULT_KB.ShiftDown,
+			NOS = DEFAULT_KB.NOS,
+		},
+		GamepadBinds = {
+			Throttle = DEFAULT_GP.Throttle,
+			ShiftUp = DEFAULT_GP.ShiftUp,
+			ShiftDown = DEFAULT_GP.ShiftDown,
+			NOS = DEFAULT_GP.NOS,
+		},
+	}
+end
+
+function InputResponsive.GetBoundKeyCode(action: string, isGamepad: boolean): Enum.KeyCode?
+	local tbl = if isGamepad then activeSettings.GamepadBinds else activeSettings.Keybinds
+	return keyCodeFromName((tbl :: any)[action])
+end
+
+function InputResponsive.MatchesAction(action: string, kc: Enum.KeyCode, isGamepad: boolean): boolean
+	local bound = InputResponsive.GetBoundKeyCode(action, isGamepad)
+	if bound and kc == bound then
+		return true
+	end
+	-- Safe secondary convenience aliases (only if not rebound to another action)
+	local tbl = if isGamepad then activeSettings.GamepadBinds else activeSettings.Keybinds
+	local function isClaimedByOther(checkKc: Enum.KeyCode): boolean
+		for act, name in pairs(tbl :: any) do
+			if act ~= action and name == checkKc.Name then
+				return true
+			end
+		end
+		return false
+	end
+	if isClaimedByOther(kc) then
+		return false
+	end
+	if isGamepad then
+		if action == "ShiftUp" and (kc == Enum.KeyCode.ButtonA or kc == Enum.KeyCode.DPadUp) then
+			return true
+		elseif action == "ShiftDown" and (kc == Enum.KeyCode.ButtonX or kc == Enum.KeyCode.DPadDown) then
+			return true
+		elseif action == "NOS" and kc == Enum.KeyCode.ButtonY then
+			return true
+		end
+	else
+		if action == "Throttle" and kc == Enum.KeyCode.Up then
+			return true
+		elseif action == "ShiftUp" and (kc == Enum.KeyCode.Right or kc == Enum.KeyCode.LeftShift) then
+			return true
+		elseif action == "ShiftDown" and kc == Enum.KeyCode.Left then
+			return true
+		elseif action == "NOS" and kc == Enum.KeyCode.Space then
+			return true
+		end
+	end
+	return false
+end
+
 ---------------------------------------------------------------------
 -- DYNAMIC BUTTON GLYPH LABELS (Keyboard / Touch / Xbox / PlayStation)
 ---------------------------------------------------------------------
@@ -243,13 +463,13 @@ function InputResponsive.GetGlyph(action: string, st: LayoutState?): string
 
 	if mode == "Gamepad" then
 		if action == "GAS" then
-			return if ps then "R2" else "RT"
+			return formatGamepadKeyLabel(activeSettings.GamepadBinds.Throttle, ps)
 		elseif action == "SHIFT_UP" then
-			return if ps then "R1 / ✕" else "RB / A"
+			return formatGamepadKeyLabel(activeSettings.GamepadBinds.ShiftUp, ps)
 		elseif action == "SHIFT_DOWN" then
-			return if ps then "L1 / □" else "LB / X"
+			return formatGamepadKeyLabel(activeSettings.GamepadBinds.ShiftDown, ps)
 		elseif action == "NOS" then
-			return if ps then "L2 / △" else "LT / Y"
+			return formatGamepadKeyLabel(activeSettings.GamepadBinds.NOS, ps)
 		elseif action == "CONFIRM" then
 			return if ps then "✕" else "A"
 		elseif action == "BACK" then
@@ -263,7 +483,7 @@ function InputResponsive.GetGlyph(action: string, st: LayoutState?): string
 		elseif action == "SUBTABS" then
 			return if ps then "L2/R2" else "LT/RT"
 		elseif action == "STAGE" then
-			return if ps then "R1 / ✕" else "RB / A"
+			return formatGamepadKeyLabel(activeSettings.GamepadBinds.ShiftUp, ps)
 		end
 	elseif mode == "Touch" then
 		if action == "GAS" then
@@ -283,21 +503,21 @@ function InputResponsive.GetGlyph(action: string, st: LayoutState?): string
 		end
 	end
 
-	-- Default Keyboard labels
+	-- Custom Keyboard labels
 	if action == "GAS" then
-		return "W"
+		return string.upper(activeSettings.Keybinds.Throttle)
 	elseif action == "SHIFT_UP" then
-		return "E"
+		return string.upper(activeSettings.Keybinds.ShiftUp)
 	elseif action == "SHIFT_DOWN" then
-		return "Q"
+		return string.upper(activeSettings.Keybinds.ShiftDown)
 	elseif action == "NOS" then
-		return "F / SPACE"
+		return string.upper(activeSettings.Keybinds.NOS)
 	elseif action == "CONFIRM" then
 		return "SPACE"
 	elseif action == "BACK" then
 		return "ESC"
 	elseif action == "STAGE" then
-		return "E"
+		return string.upper(activeSettings.Keybinds.ShiftUp)
 	end
 	return ""
 end
@@ -389,7 +609,7 @@ local function checkHaptics()
 end
 
 function InputResponsive.SetContinuousRumble(largePower: number, smallPower: number)
-	if currentInputMode ~= "Gamepad" then
+	if not activeSettings.HapticsEnabled or currentInputMode ~= "Gamepad" then
 		return
 	end
 	checkHaptics()
@@ -406,13 +626,35 @@ function InputResponsive.SetContinuousRumble(largePower: number, smallPower: num
 end
 
 function InputResponsive.PulseHaptic(largePower: number, smallPower: number, durationSec: number)
-	if currentInputMode ~= "Gamepad" then
+	if not activeSettings.HapticsEnabled or currentInputMode ~= "Gamepad" then
 		return
 	end
 	InputResponsive.SetContinuousRumble(largePower, smallPower)
 	task.delay(durationSec, function()
 		InputResponsive.SetContinuousRumble(0, 0)
 	end)
+end
+
+-- Named haptic presets gated by Settings.HapticsEnabled
+function InputResponsive.TriggerHapticPreset(preset: "ShiftPerfect" | "ShiftMiss" | "Redline" | "Wheelspin" | "NOS" | "Launch" | "Finish")
+	if not activeSettings.HapticsEnabled or currentInputMode ~= "Gamepad" then
+		return
+	end
+	if preset == "ShiftPerfect" then
+		InputResponsive.PulseHaptic(0.28, 0.62, 0.11)
+	elseif preset == "ShiftMiss" then
+		InputResponsive.PulseHaptic(0.14, 0.20, 0.06)
+	elseif preset == "Redline" then
+		InputResponsive.PulseHaptic(0.22, 0.34, 0.07)
+	elseif preset == "Wheelspin" then
+		InputResponsive.PulseHaptic(0.45, 0.30, 0.12)
+	elseif preset == "NOS" then
+		InputResponsive.PulseHaptic(0.35, 0.72, 0.16)
+	elseif preset == "Launch" then
+		InputResponsive.PulseHaptic(0.72, 0.42, 0.18)
+	elseif preset == "Finish" then
+		InputResponsive.PulseHaptic(0.85, 0.85, 0.28)
+	end
 end
 
 function InputResponsive.StopHaptics()

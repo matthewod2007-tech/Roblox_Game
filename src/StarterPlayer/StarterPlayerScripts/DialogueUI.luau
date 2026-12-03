@@ -270,6 +270,29 @@ function DialogueUI.Create(playerGui: PlayerGui)
 	nextBtn.Parent = box
 	corner(nextBtn, 7)
 
+	-- Story Branching Choice Panel (rendered cleanly above the dialogue box when a choice triggers)
+	local choicePanel = Instance.new("Frame")
+	choicePanel.Name = "ChoicePanel"
+	choicePanel.AnchorPoint = Vector2.new(0.5, 1)
+	choicePanel.Size = UDim2.new(0, 620, 0, 134)
+	choicePanel.Position = UDim2.new(0.5, 0, 1, -176)
+	choicePanel.BackgroundColor3 = Color3.fromRGB(16, 22, 36)
+	choicePanel.Visible = false
+	choicePanel.ZIndex = 6
+	choicePanel.Parent = safeRoot
+	stroke(choicePanel, Color3.fromRGB(248, 195, 55), 2)
+
+	local choiceList = Instance.new("UIListLayout")
+	choiceList.Padding = UDim.new(0, 8)
+	choiceList.SortOrder = Enum.SortOrder.LayoutOrder
+	choiceList.Parent = choicePanel
+	local choicePad = Instance.new("UIPadding")
+	choicePad.PaddingLeft = UDim.new(0, 10)
+	choicePad.PaddingRight = UDim.new(0, 10)
+	choicePad.PaddingTop = UDim.new(0, 8)
+	choicePad.PaddingBottom = UDim.new(0, 8)
+	choicePad.Parent = choicePanel
+
 	-----------------------------------------------------------------
 	-- STATE & FLOW
 	-----------------------------------------------------------------
@@ -278,26 +301,34 @@ function DialogueUI.Create(playerGui: PlayerGui)
 	local finishCallback: (() -> ())? = nil
 	local isOpen = false
 	local lastActionClock = 0
+	local allowSkipCurrent = true
+	local alreadySeenCurrent = false
+	local activeChoice: any = nil
+	local choiceCallback: ((choiceId: string, optionId: string, done: (followUp: string?) -> ()) -> ())? = nil
+	local awaitingChoice = false
 
 	local function updatePromptText(st: InputResponsive.LayoutState)
 		if currentIdx <= 0 or #activeLines == 0 then
 			return
 		end
+		skipBtn.Visible = allowSkipCurrent and not awaitingChoice
+		nextBtn.Visible = not awaitingChoice
+		local skipLabel = if alreadySeenCurrent then "SKIP SEEN >>" else "SKIP >>"
 		if st.InputMode == "Gamepad" then
 			local gNext = InputResponsive.GetGlyph("CONFIRM", st)
 			local gSkip = InputResponsive.GetGlyph("SKIP", st)
-			countLbl.Text = string.format("%d / %d  •  [%s] NEXT  [%s] SKIP", currentIdx, #activeLines, gNext, gSkip)
-			skipBtn.Text = string.format("SKIP [%s]", gSkip)
+			countLbl.Text = string.format("%d / %d  •  [%s] NEXT%s", currentIdx, #activeLines, gNext, if allowSkipCurrent then ("  [" .. gSkip .. "] SKIP") else "")
+			skipBtn.Text = string.format("%s [%s]", if alreadySeenCurrent then "SKIP" else "SKIP", gSkip)
 			nextBtn.Text = if currentIdx >= #activeLines
 				then string.format("LET'S GO! [%s]", gNext)
 				else string.format("NEXT [%s]", gNext)
 		elseif st.InputMode == "Touch" then
 			countLbl.Text = string.format("%d / %d  •  TAP TO CONTINUE", currentIdx, #activeLines)
-			skipBtn.Text = "SKIP >>"
+			skipBtn.Text = skipLabel
 			nextBtn.Text = if currentIdx >= #activeLines then "LET'S GO!" else "NEXT >"
 		else
 			countLbl.Text = string.format("%d / %d  •  [SPACE / CLICK]", currentIdx, #activeLines)
-			skipBtn.Text = "SKIP >>"
+			skipBtn.Text = skipLabel
 			nextBtn.Text = if currentIdx >= #activeLines then "LET'S GO!" else "NEXT >"
 		end
 	end
@@ -421,10 +452,22 @@ function DialogueUI.Create(playerGui: PlayerGui)
 		end
 
 		updatePromptText(st)
+		choicePanel.Size = UDim2.fromOffset(math.min(sw - 16, 620), 134)
+		choicePanel.Position = UDim2.new(0.5, 0, 1, -(box.Size.Y.Offset + 20))
 	end
 
 	applyLayout(InputResponsive.GetState())
 	InputResponsive.OnChanged(applyLayout)
+
+	local function clearChoicePanel()
+		for _, ch in ipairs(choicePanel:GetChildren()) do
+			if not ch:IsA("UIListLayout") and not ch:IsA("UIPadding") and not ch:IsA("UIStroke") then
+				ch:Destroy()
+			end
+		end
+		choicePanel.Visible = false
+		awaitingChoice = false
+	end
 
 	local function closeAndFinish()
 		if not isOpen then
@@ -435,6 +478,7 @@ function DialogueUI.Create(playerGui: PlayerGui)
 			return
 		end
 		lastActionClock = now
+		clearChoicePanel()
 		isOpen = false
 		gui.Enabled = false
 		if GuiService.SelectedObject == nextBtn or GuiService.SelectedObject == skipBtn then
@@ -443,9 +487,81 @@ function DialogueUI.Create(playerGui: PlayerGui)
 		local cb = finishCallback
 		finishCallback = nil
 		activeLines = {}
+		activeChoice = nil
+		choiceCallback = nil
 		currentIdx = 0
 		if cb then
 			cb()
+		end
+	end
+
+	local function showChoicePrompt()
+		if not activeChoice then
+			closeAndFinish()
+			return
+		end
+		clearChoicePanel()
+		awaitingChoice = true
+		local sp = GameConfig.GetStorySpeaker(activeChoice.Speaker or "Mina")
+		local accent = Color3.fromRGB(sp.Color[1], sp.Color[2], sp.Color[3])
+		boxStroke.Color = accent
+		portStroke.Color = accent
+		renderPixelPortrait(avatarCircle, activeChoice.Speaker or "Mina", accent)
+		roleLbl.Text = sp.Role or "RACER"
+		speakerLbl.Text = sp.Name or "CHOICE"
+		speakerLbl.TextColor3 = accent
+		bodyLbl.Text = tostring(activeChoice.Prompt or "Make your call before staging:")
+		countLbl.Text = "STORY CHOICE — PICK AN OPTION"
+		skipBtn.Visible = false
+		nextBtn.Visible = false
+
+		local firstBtn: TextButton? = nil
+		for _, opt in ipairs(activeChoice.Options or {}) do
+			local btn = Instance.new("TextButton")
+			btn.Size = UDim2.new(1, 0, 0, 52)
+			btn.BackgroundColor3 = if opt.RewardFlavor == "RISK_STAKES"
+				then Color3.fromRGB(92, 42, 26)
+				elseif opt.RewardFlavor == "COSMETIC" then Color3.fromRGB(58, 36, 94)
+				elseif opt.RewardFlavor == "CASH" then Color3.fromRGB(26, 74, 48)
+				else Color3.fromRGB(28, 56, 92)
+			btn.Font = Enum.Font.GothamBlack
+			btn.TextWrapped = true
+			btn.Text = string.format("%s  —  %s", tostring(opt.Label or "CHOOSE"), tostring(opt.Description or ""))
+			btn.TextColor3 = Color3.fromRGB(245, 248, 255)
+			btn.TextSize = 12
+			btn.ZIndex = 7
+			btn.Parent = choicePanel
+			stroke(btn, Color3.fromRGB(245, 200, 75), 1.5)
+			if not firstBtn then
+				firstBtn = btn
+			end
+			btn.Activated:Connect(function()
+				if not awaitingChoice then
+					return
+				end
+				local chosenChoice = activeChoice
+				activeChoice = nil
+				clearChoicePanel()
+				local cbChoice = choiceCallback
+				if cbChoice and chosenChoice then
+					cbChoice(chosenChoice.Id, opt.Id, function(followUp: string?)
+						if followUp and followUp ~= "" and isOpen then
+							table.insert(activeLines, { Speaker = chosenChoice.Speaker or "Mina", Text = followUp })
+							currentIdx = #activeLines
+							renderCurrentLine()
+						else
+							closeAndFinish()
+						end
+					end)
+				else
+					closeAndFinish()
+				end
+			end)
+		end
+
+		choicePanel.Visible = true
+		if InputResponsive.GetState().InputMode == "Gamepad" and firstBtn then
+			GuiService.SelectedObject = firstBtn
 		end
 	end
 
@@ -474,7 +590,7 @@ function DialogueUI.Create(playerGui: PlayerGui)
 	end
 
 	local function advance()
-		if not isOpen then
+		if not isOpen or awaitingChoice then
 			return
 		end
 		local now = os.clock()
@@ -484,18 +600,11 @@ function DialogueUI.Create(playerGui: PlayerGui)
 		lastActionClock = now
 		currentIdx += 1
 		if currentIdx > #activeLines then
-			isOpen = false
-			gui.Enabled = false
-			if GuiService.SelectedObject == nextBtn or GuiService.SelectedObject == skipBtn then
-				GuiService.SelectedObject = nil
+			if activeChoice then
+				showChoicePrompt()
+				return
 			end
-			local cb = finishCallback
-			finishCallback = nil
-			activeLines = {}
-			currentIdx = 0
-			if cb then
-				cb()
-			end
+			closeAndFinish()
 		else
 			renderCurrentLine()
 		end
@@ -503,28 +612,53 @@ function DialogueUI.Create(playerGui: PlayerGui)
 
 	nextBtn.Activated:Connect(advance)
 	clickCatcher.Activated:Connect(advance)
-	skipBtn.Activated:Connect(closeAndFinish)
+	skipBtn.Activated:Connect(function()
+		if awaitingChoice then
+			return
+		end
+		if activeChoice then
+			showChoicePrompt()
+		else
+			closeAndFinish()
+		end
+	end)
 
 	UserInputService.InputBegan:Connect(function(input, _gp)
-		if not isOpen then
+		if not isOpen or awaitingChoice then
 			return
 		end
 		local kc = input.KeyCode
 		if kc == Enum.KeyCode.Space or kc == Enum.KeyCode.Return or kc == Enum.KeyCode.E or kc == Enum.KeyCode.ButtonA then
 			advance()
-		elseif kc == Enum.KeyCode.Escape or kc == Enum.KeyCode.ButtonB or kc == Enum.KeyCode.ButtonX then
-			closeAndFinish()
+		elseif allowSkipCurrent and (kc == Enum.KeyCode.Escape or kc == Enum.KeyCode.ButtonB or kc == Enum.KeyCode.ButtonX) then
+			if activeChoice then
+				showChoicePrompt()
+			else
+				closeAndFinish()
+			end
 		end
 	end)
 
 	local api = {}
 
-	function api.Show(lines: { DialogueLine }?, subtitle: string?, onComplete: () -> ())
-		if not lines or #lines == 0 then
+	function api.Show(lines: { DialogueLine }?, subtitle: string?, onComplete: () -> (), options: any?)
+		local hasChoice = type(options) == "table" and options.Choice ~= nil
+		if (not lines or #lines == 0) and not hasChoice then
 			onComplete()
 			return
 		end
-		activeLines = lines
+		activeLines = {}
+		if lines then
+			for _, ln in ipairs(lines) do
+				table.insert(activeLines, ln)
+			end
+		end
+		allowSkipCurrent = if type(options) == "table" and options.AllowSkip ~= nil then (options.AllowSkip == true) else true
+		alreadySeenCurrent = type(options) == "table" and options.AlreadySeen == true
+		activeChoice = if hasChoice then options.Choice else nil
+		choiceCallback = if type(options) == "table" then options.OnSelectChoice else nil
+		clearChoicePanel()
+
 		currentIdx = 1
 		finishCallback = onComplete
 		subLbl.Text = string.upper(subtitle or "STREET TO APEX")
@@ -532,13 +666,18 @@ function DialogueUI.Create(playerGui: PlayerGui)
 		lastActionClock = os.clock()
 		gui.Enabled = true
 		applyLayout(InputResponsive.GetState())
-		renderCurrentLine()
-		if InputResponsive.GetState().InputMode == "Gamepad" then
-			GuiService.SelectedObject = nextBtn
+		if #activeLines > 0 then
+			renderCurrentLine()
+			if InputResponsive.GetState().InputMode == "Gamepad" then
+				GuiService.SelectedObject = nextBtn
+			end
+		else
+			showChoicePrompt()
 		end
 	end
 
 	function api.Hide()
+		clearChoicePanel()
 		isOpen = false
 		gui.Enabled = false
 		if GuiService.SelectedObject == nextBtn or GuiService.SelectedObject == skipBtn then
@@ -546,6 +685,8 @@ function DialogueUI.Create(playerGui: PlayerGui)
 		end
 		finishCallback = nil
 		activeLines = {}
+		activeChoice = nil
+		choiceCallback = nil
 		currentIdx = 0
 	end
 

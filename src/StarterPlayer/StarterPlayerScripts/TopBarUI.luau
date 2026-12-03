@@ -11,15 +11,18 @@ local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 
 local Modules = ReplicatedStorage:WaitForChild("Modules")
+local Remotes = ReplicatedStorage:WaitForChild("Remotes")
 local GameConfig = require(Modules:WaitForChild("GameConfig"))
 local CarPhysics = require(Modules:WaitForChild("CarPhysics"))
 local InputResponsive = require(script.Parent:WaitForChild("InputResponsive"))
+local DataStoreStatusRemote = Remotes:WaitForChild("DataStoreStatus") :: RemoteEvent
 
 local TopBarUI = {}
 
 export type TopBarCallbacks = {
 	OnToggleMute: (() -> boolean)?,
 	OnOpenStore: (() -> ())?,
+	OnSaveSettings: ((settings: any) -> ())?,
 }
 
 local AUTO_HIDE_SECONDS = 4.0
@@ -92,6 +95,46 @@ function TopBarUI.Create(playerGui: PlayerGui, callbacks: TopBarCallbacks)
 	pullTab.Parent = gui
 	stroke(pullTab, Color3.fromRGB(72, 92, 128), 1.5)
 
+	-- Compact DataStore Offline Safe-Mode / Sync Retrying status pill (hidden when ONLINE)
+	local dsStatusPill = Instance.new("TextLabel")
+	dsStatusPill.Name = "DataStoreStatusPill"
+	dsStatusPill.AnchorPoint = Vector2.new(0.5, 0)
+	dsStatusPill.Position = UDim2.fromOffset(460, 50)
+	dsStatusPill.Size = UDim2.fromOffset(250, 20)
+	dsStatusPill.BackgroundColor3 = Color3.fromRGB(58, 28, 16)
+	dsStatusPill.BackgroundTransparency = 0.08
+	dsStatusPill.BorderSizePixel = 0
+	dsStatusPill.Font = Enum.Font.Code
+	dsStatusPill.Text = "OFFLINE SAFE-MODE — SAVES PAUSED"
+	dsStatusPill.TextColor3 = Color3.fromRGB(255, 206, 102)
+	dsStatusPill.TextSize = 10
+	dsStatusPill.Visible = false
+	dsStatusPill.ZIndex = 15
+	dsStatusPill.Parent = gui
+	stroke(dsStatusPill, Color3.fromRGB(235, 145, 52), 1.5)
+
+	local function applyDataStoreStatus(status: string, message: string?)
+		if status == "OFFLINE_SAFE" then
+			dsStatusPill.Text = if message and message ~= "" then message else "OFFLINE SAFE-MODE — SAVES PAUSED"
+			dsStatusPill.BackgroundColor3 = Color3.fromRGB(62, 24, 20)
+			dsStatusPill.TextColor3 = Color3.fromRGB(255, 198, 96)
+			dsStatusPill.Visible = true
+		elseif status == "RETRYING" then
+			dsStatusPill.Text = if message and message ~= "" then message else "SYNC RETRYING..."
+			dsStatusPill.BackgroundColor3 = Color3.fromRGB(52, 42, 16)
+			dsStatusPill.TextColor3 = Color3.fromRGB(255, 230, 110)
+			dsStatusPill.Visible = true
+		else
+			dsStatusPill.Visible = false
+		end
+	end
+
+	DataStoreStatusRemote.OnClientEvent:Connect(function(payload: any)
+		if type(payload) == "table" then
+			applyDataStoreStatus(tostring(payload.Status or "ONLINE"), tostring(payload.Message or ""))
+		end
+	end)
+
 	-- Main slim bar inside the Roblox topbar strip
 	local bar = Instance.new("Frame")
 	bar.Name = "StatusBar"
@@ -158,12 +201,29 @@ function TopBarUI.Create(playerGui: PlayerGui, callbacks: TopBarCallbacks)
 	hideBtn.Parent = bar
 	stroke(hideBtn, Color3.fromRGB(68, 82, 112), 1)
 
-	-- Right (left of hide): SFX / MUTE button
+	-- Right (left of hide): CFG (Controls & Haptics Settings) button
+	local cfgBtn = Instance.new("TextButton")
+	cfgBtn.Name = "CfgBtn"
+	cfgBtn.AnchorPoint = Vector2.new(1, 0.5)
+	cfgBtn.Size = UDim2.fromOffset(38, 28)
+	cfgBtn.Position = UDim2.new(1, -36, 0.5, 0)
+	cfgBtn.BackgroundColor3 = Color3.fromRGB(34, 42, 64)
+	cfgBtn.BorderSizePixel = 0
+	cfgBtn.Font = Enum.Font.GothamBlack
+	cfgBtn.Text = "CFG"
+	cfgBtn.TextColor3 = Color3.fromRGB(165, 210, 255)
+	cfgBtn.TextSize = 10
+	cfgBtn.Selectable = false
+	cfgBtn.ZIndex = 12
+	cfgBtn.Parent = bar
+	stroke(cfgBtn, Color3.fromRGB(76, 98, 138), 1.5)
+
+	-- Right (left of cfg): SFX / MUTE button
 	local muteBtn = Instance.new("TextButton")
 	muteBtn.Name = "MuteBtn"
 	muteBtn.AnchorPoint = Vector2.new(1, 0.5)
 	muteBtn.Size = UDim2.fromOffset(44, 28)
-	muteBtn.Position = UDim2.new(1, -38, 0.5, 0)
+	muteBtn.Position = UDim2.new(1, -80, 0.5, 0)
 	muteBtn.BackgroundColor3 = Color3.fromRGB(32, 38, 56)
 	muteBtn.BorderSizePixel = 0
 	muteBtn.Font = Enum.Font.GothamBlack
@@ -174,6 +234,242 @@ function TopBarUI.Create(playerGui: PlayerGui, callbacks: TopBarCallbacks)
 	muteBtn.ZIndex = 12
 	muteBtn.Parent = bar
 	stroke(muteBtn, Color3.fromRGB(76, 92, 124), 1.5)
+
+	-----------------------------------------------------------------
+	-- CONTROLS & HAPTICS SETTINGS MODAL (KEYBOARD + GAMEPAD + VIBRATION)
+	-----------------------------------------------------------------
+	local settingsBackdrop = Instance.new("Frame")
+	settingsBackdrop.Name = "SettingsModal"
+	settingsBackdrop.Size = UDim2.fromScale(1, 1)
+	settingsBackdrop.BackgroundColor3 = Color3.fromRGB(6, 9, 16)
+	settingsBackdrop.BackgroundTransparency = 0.35
+	settingsBackdrop.Visible = false
+	settingsBackdrop.ZIndex = 40
+	settingsBackdrop.Parent = gui
+
+	local settingsBox = Instance.new("Frame")
+	settingsBox.AnchorPoint = Vector2.new(0.5, 0.5)
+	settingsBox.Size = UDim2.fromOffset(440, 420)
+	settingsBox.Position = UDim2.fromScale(0.5, 0.5)
+	settingsBox.BackgroundColor3 = Color3.fromRGB(16, 20, 32)
+	settingsBox.ZIndex = 41
+	settingsBox.Parent = settingsBackdrop
+	stroke(settingsBox, Color3.fromRGB(105, 175, 255), 2.5)
+
+	local settingsTitle = Instance.new("TextLabel")
+	settingsTitle.Size = UDim2.new(1, -56, 0, 32)
+	settingsTitle.Position = UDim2.fromOffset(14, 10)
+	settingsTitle.BackgroundTransparency = 1
+	settingsTitle.Font = Enum.Font.GothamBlack
+	settingsTitle.TextXAlignment = Enum.TextXAlignment.Left
+	settingsTitle.Text = "CONTROLS & HAPTICS"
+	settingsTitle.TextColor3 = Color3.fromRGB(255, 224, 90)
+	settingsTitle.TextSize = 17
+	settingsTitle.ZIndex = 42
+	settingsTitle.Parent = settingsBox
+
+	local closeCfgBtn = Instance.new("TextButton")
+	closeCfgBtn.Size = UDim2.fromOffset(44, 44)
+	closeCfgBtn.Position = UDim2.new(1, -50, 0, 4)
+	closeCfgBtn.BackgroundColor3 = Color3.fromRGB(52, 58, 78)
+	closeCfgBtn.Font = Enum.Font.GothamBlack
+	closeCfgBtn.Text = "X"
+	closeCfgBtn.TextColor3 = Color3.fromRGB(240, 244, 255)
+	closeCfgBtn.TextSize = 16
+	closeCfgBtn.ZIndex = 42
+	closeCfgBtn.Parent = settingsBox
+
+	local settingsScroll = Instance.new("ScrollingFrame")
+	settingsScroll.Size = UDim2.new(1, -24, 1, -112)
+	settingsScroll.Position = UDim2.fromOffset(12, 50)
+	settingsScroll.BackgroundColor3 = Color3.fromRGB(11, 14, 22)
+	settingsScroll.BorderSizePixel = 0
+	settingsScroll.ScrollBarThickness = 6
+	settingsScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	settingsScroll.CanvasSize = UDim2.fromOffset(0, 0)
+	settingsScroll.ZIndex = 42
+	settingsScroll.Parent = settingsBox
+	stroke(settingsScroll, Color3.fromRGB(48, 58, 82), 1.5)
+
+	local sList = Instance.new("UIListLayout")
+	sList.Padding = UDim.new(0, 6)
+	sList.SortOrder = Enum.SortOrder.LayoutOrder
+	sList.Parent = settingsScroll
+	local sPad = Instance.new("UIPadding")
+	sPad.PaddingLeft = UDim.new(0, 8)
+	sPad.PaddingRight = UDim.new(0, 8)
+	sPad.PaddingTop = UDim.new(0, 8)
+	sPad.PaddingBottom = UDim.new(0, 8)
+	sPad.Parent = settingsScroll
+
+	local settingsFooter = Instance.new("Frame")
+	settingsFooter.Size = UDim2.new(1, -24, 0, 48)
+	settingsFooter.Position = UDim2.new(0, 12, 1, -56)
+	settingsFooter.BackgroundTransparency = 1
+	settingsFooter.ZIndex = 42
+	settingsFooter.Parent = settingsBox
+
+	local draftSettings: any = InputResponsive.GetSettings()
+	local listeningBind: { Group: "Keybinds" | "GamepadBinds", Action: string }? = nil
+
+	local function renderSettingsModal()
+		for _, ch in ipairs(settingsScroll:GetChildren()) do
+			if not ch:IsA("UIListLayout") and not ch:IsA("UIPadding") then
+				ch:Destroy()
+			end
+		end
+		for _, ch in ipairs(settingsFooter:GetChildren()) do
+			ch:Destroy()
+		end
+
+		local hapBtn = Instance.new("TextButton")
+		hapBtn.Size = UDim2.new(1, 0, 0, 44)
+		hapBtn.BackgroundColor3 = if draftSettings.HapticsEnabled then Color3.fromRGB(36, 138, 78) else Color3.fromRGB(78, 42, 48)
+		hapBtn.Font = Enum.Font.GothamBlack
+		hapBtn.Text = if draftSettings.HapticsEnabled then "CONTROLLER HAPTICS / VIBRATION: ON" else "CONTROLLER HAPTICS / VIBRATION: OFF"
+		hapBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+		hapBtn.TextSize = 12
+		hapBtn.ZIndex = 43
+		hapBtn.Parent = settingsScroll
+		hapBtn.Activated:Connect(function()
+			draftSettings.HapticsEnabled = not draftSettings.HapticsEnabled
+			renderSettingsModal()
+		end)
+
+		local actions = {
+			{ Key = "Throttle", Label = "THROTTLE / GAS" },
+			{ Key = "ShiftUp", Label = "SHIFT UP / STAGE" },
+			{ Key = "ShiftDown", Label = "SHIFT DOWN" },
+			{ Key = "NOS", Label = "NITROUS (NOS)" },
+		}
+
+		local function addBindSection(titleText: string, groupKey: "Keybinds" | "GamepadBinds")
+			local hdr = Instance.new("TextLabel")
+			hdr.Size = UDim2.new(1, 0, 0, 22)
+			hdr.BackgroundTransparency = 1
+			hdr.Font = Enum.Font.GothamBlack
+			hdr.TextXAlignment = Enum.TextXAlignment.Left
+			hdr.Text = titleText
+			hdr.TextColor3 = Color3.fromRGB(145, 210, 255)
+			hdr.TextSize = 11
+			hdr.ZIndex = 43
+			hdr.Parent = settingsScroll
+
+			for _, act in ipairs(actions) do
+				local row = Instance.new("Frame")
+				row.Size = UDim2.new(1, 0, 0, 44)
+				row.BackgroundColor3 = Color3.fromRGB(22, 27, 42)
+				row.ZIndex = 43
+				row.Parent = settingsScroll
+				stroke(row, Color3.fromRGB(52, 62, 86), 1)
+
+				local lbl = Instance.new("TextLabel")
+				lbl.Size = UDim2.new(0.55, -8, 1, 0)
+				lbl.Position = UDim2.fromOffset(10, 0)
+				lbl.BackgroundTransparency = 1
+				lbl.Font = Enum.Font.Code
+				lbl.TextXAlignment = Enum.TextXAlignment.Left
+				lbl.Text = act.Label
+				lbl.TextColor3 = Color3.fromRGB(225, 232, 248)
+				lbl.TextSize = 12
+				lbl.ZIndex = 44
+				lbl.Parent = row
+
+				local isListening = listeningBind ~= nil and listeningBind.Group == groupKey and listeningBind.Action == act.Key
+				local bindBtn = Instance.new("TextButton")
+				bindBtn.AnchorPoint = Vector2.new(1, 0.5)
+				bindBtn.Size = UDim2.new(0.42, -8, 0, 36)
+				bindBtn.Position = UDim2.new(1, -6, 0.5, 0)
+				bindBtn.BackgroundColor3 = if isListening then Color3.fromRGB(235, 165, 40) else Color3.fromRGB(40, 52, 78)
+				bindBtn.Font = Enum.Font.GothamBlack
+				bindBtn.Text = if isListening then "PRESS KEY..." else tostring(draftSettings[groupKey][act.Key] or "?")
+				bindBtn.TextColor3 = if isListening then Color3.fromRGB(16, 18, 26) else Color3.fromRGB(255, 232, 120)
+				bindBtn.TextSize = 11
+				bindBtn.ZIndex = 44
+				bindBtn.Parent = row
+				bindBtn.Activated:Connect(function()
+					listeningBind = { Group = groupKey, Action = act.Key }
+					renderSettingsModal()
+				end)
+			end
+		end
+
+		addBindSection("KEYBOARD BINDINGS (CLICK THEN PRESS KEY)", "Keybinds")
+		addBindSection("GAMEPAD BINDINGS (CLICK THEN PRESS BUTTON)", "GamepadBinds")
+
+		local resetBtn = Instance.new("TextButton")
+		resetBtn.Size = UDim2.new(0.44, -4, 0, 44)
+		resetBtn.Position = UDim2.new(0, 0, 0, 2)
+		resetBtn.BackgroundColor3 = Color3.fromRGB(110, 52, 62)
+		resetBtn.Font = Enum.Font.GothamBlack
+		resetBtn.Text = "RESET DEFAULTS"
+		resetBtn.TextColor3 = Color3.fromRGB(255, 235, 235)
+		resetBtn.TextSize = 12
+		resetBtn.ZIndex = 43
+		resetBtn.Parent = settingsFooter
+		resetBtn.Activated:Connect(function()
+			listeningBind = nil
+			draftSettings = InputResponsive.GetDefaultSettings()
+			renderSettingsModal()
+		end)
+
+		local saveBtn = Instance.new("TextButton")
+		saveBtn.Size = UDim2.new(0.54, 0, 0, 44)
+		saveBtn.Position = UDim2.new(0.46, 0, 0, 2)
+		saveBtn.BackgroundColor3 = Color3.fromRGB(46, 178, 92)
+		saveBtn.Font = Enum.Font.GothamBlack
+		saveBtn.Text = "SAVE & CLOSE"
+		saveBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+		saveBtn.TextSize = 13
+		saveBtn.ZIndex = 43
+		saveBtn.Parent = settingsFooter
+		saveBtn.Activated:Connect(function()
+			listeningBind = nil
+			settingsBackdrop.Visible = false
+			InputResponsive.ApplySettings(draftSettings)
+			if callbacks.OnSaveSettings then
+				callbacks.OnSaveSettings(draftSettings)
+			end
+		end)
+	end
+
+	closeCfgBtn.Activated:Connect(function()
+		listeningBind = nil
+		settingsBackdrop.Visible = false
+	end)
+
+	cfgBtn.Activated:Connect(function()
+		reveal(false)
+		listeningBind = nil
+		draftSettings = InputResponsive.GetSettings()
+		renderSettingsModal()
+		settingsBackdrop.Visible = true
+	end)
+
+	UserInputService.InputBegan:Connect(function(input)
+		if not settingsBackdrop.Visible or not listeningBind then
+			return
+		end
+		local kc = input.KeyCode
+		if kc == Enum.KeyCode.Escape then
+			listeningBind = nil
+			renderSettingsModal()
+			return
+		end
+		if kc == Enum.KeyCode.Unknown then
+			return
+		end
+		local isGp = tostring(input.UserInputType):sub(1, 7) == "Gamepad"
+		if listeningBind.Group == "GamepadBinds" and isGp then
+			draftSettings.GamepadBinds[listeningBind.Action] = kc.Name
+			listeningBind = nil
+			renderSettingsModal()
+		elseif listeningBind.Group == "Keybinds" and input.UserInputType == Enum.UserInputType.Keyboard then
+			draftSettings.Keybinds[listeningBind.Action] = kc.Name
+			listeningBind = nil
+			renderSettingsModal()
+		end
+	end)
 
 	-- Right (left of mute): Clickable Cash pill (tapping opens Robux Cash Store!)
 	local cashLbl = Instance.new("TextButton")
@@ -330,25 +626,40 @@ function TopBarUI.Create(playerGui: PlayerGui, callbacks: TopBarCallbacks)
 		pullTab.Size = UDim2.fromOffset(pullW, 22)
 		pullTab.Position = UDim2.fromOffset(currentBarLeft + math.floor(currentBarWidth * 0.5), math.max(2, topY))
 
+		local dsW = math.clamp(currentBarWidth - 16, 200, 290)
+		dsStatusPill.Size = UDim2.fromOffset(dsW, 20)
+		dsStatusPill.Position = UDim2.fromOffset(
+			currentBarLeft + math.floor(currentBarWidth * 0.5),
+			currentBarTop + currentBarHeight + 4
+		)
+
 		-- Responsive inner layout inside the slim topbar
 		local innerH = math.max(24, barH - 8)
 		local hideW = 24
-		local muteW = if availW < 340 then 38 else 44
-		local cashW = if availW < 320 then 84 elseif availW < 520 then 104 else 124
+		local cfgW = if availW < 340 then 34 else 38
+		local muteW = if availW < 340 then 36 else 44
+		local cashW = if availW < 320 then 80 elseif availW < 520 then 102 else 124
 
 		hideBtn.Size = UDim2.fromOffset(hideW, innerH)
 		hideBtn.Position = UDim2.new(1, -5, 0.5, 0)
 
+		cfgBtn.Size = UDim2.fromOffset(cfgW, innerH)
+		cfgBtn.Position = UDim2.new(1, -(hideW + 10), 0.5, 0)
+
 		muteBtn.Size = UDim2.fromOffset(muteW, innerH)
-		muteBtn.Position = UDim2.new(1, -(hideW + 10), 0.5, 0)
+		muteBtn.Position = UDim2.new(1, -(hideW + cfgW + 15), 0.5, 0)
 
 		cashLbl.Size = UDim2.fromOffset(cashW, innerH)
-		cashLbl.Position = UDim2.new(1, -(hideW + muteW + 16), 0.5, 0)
+		cashLbl.Position = UDim2.new(1, -(hideW + cfgW + muteW + 21), 0.5, 0)
 
-		cashDeltaLbl.Position = UDim2.fromOffset(currentBarLeft + currentBarWidth - (hideW + muteW + 16), currentBarTop + currentBarHeight + 2)
+		cashDeltaLbl.Position = UDim2.fromOffset(currentBarLeft + currentBarWidth - (hideW + cfgW + muteW + 21), currentBarTop + currentBarHeight + 2)
 		cashDeltaLbl.Size = UDim2.fromOffset(cashW, 20)
 
-		local rightClusterW = hideW + muteW + cashW + 26
+		local modalW = math.clamp(st.SafeSize.X - 24, 290, 440)
+		local modalH = math.clamp(st.SafeSize.Y - 28, 320, 430)
+		settingsBox.Size = UDim2.fromOffset(modalW, modalH)
+
+		local rightClusterW = hideW + cfgW + muteW + cashW + 30
 		local leftSpace = availW - rightClusterW - 10
 
 		if leftSpace >= 360 then
@@ -476,6 +787,10 @@ function TopBarUI.Create(playerGui: PlayerGui, callbacks: TopBarCallbacks)
 		end
 	end
 
+	function api.SetDataStoreStatus(status: string, message: string?)
+		applyDataStoreStatus(status, message)
+	end
+
 	function api.SetMutedVisual(muted: boolean)
 		muteBtn.Text = if muted then "MUTE" else "SFX"
 		muteBtn.TextColor3 = if muted then Color3.fromRGB(255, 105, 115) else Color3.fromRGB(130, 240, 165)
@@ -526,6 +841,9 @@ function TopBarUI.Create(playerGui: PlayerGui, callbacks: TopBarCallbacks)
 					cashDeltaLbl.Visible = false
 				end
 			end)
+		end
+		if profile._ReadOnlyOffline == true then
+			applyDataStoreStatus("OFFLINE_SAFE", "OFFLINE SAFE-MODE — SAVES PAUSED")
 		end
 		lastCash = newCash
 	end

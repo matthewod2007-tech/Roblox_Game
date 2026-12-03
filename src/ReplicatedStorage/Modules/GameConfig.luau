@@ -16,6 +16,7 @@ local RetentionData = require(DataFolder:WaitForChild("RetentionData"))
 local MonetizationData = require(DataFolder:WaitForChild("MonetizationData"))
 local PvPData = require(DataFolder:WaitForChild("PvPData"))
 local AdminData = require(DataFolder:WaitForChild("AdminData"))
+local SchemaV4 = require(DataFolder:WaitForChild("SchemaV4"))
 
 local GameConfig = {}
 
@@ -32,11 +33,13 @@ GameConfig.Data = {
 	Monetization = MonetizationData,
 	PvP = PvPData,
 	Admin = AdminData,
+	SchemaV4 = SchemaV4,
 }
 
 -- Backwards-compatible v1 exports
 GameConfig.TRACK = TracksData.TRACK
 GameConfig.TRACKS = TracksData.LIST
+GameConfig.WEATHER_PRESETS = TracksData.WEATHER_OVERRIDES
 GameConfig.CARS = CarsData.LIST
 GameConfig.UPGRADE_CATEGORIES = UpgradesData.CATEGORIES
 GameConfig.UPGRADES = UpgradesData.PARTS
@@ -52,24 +55,40 @@ GameConfig.OPPONENTS = OpponentsData.LIST
 GameConfig.LEAGUES = OpponentsData.LEAGUES
 GameConfig.TOURNAMENTS = OpponentsData.TOURNAMENTS
 GameConfig.STORY_CHAPTERS = StoryData.CHAPTERS
+GameConfig.STORY_CHOICES = StoryData.CHOICES
+GameConfig.STORY_COLLECTIBLES = StoryData.COLLECTIBLES
 GameConfig.SOUND_IDS = AudioData.SOUND_IDS
 GameConfig.RETENTION = RetentionData
 GameConfig.MONETIZATION = MonetizationData
 GameConfig.PVP = PvPData
 GameConfig.ADMIN = AdminData
+GameConfig.SCHEMA = SchemaV4
 
-GameConfig.PROFILE_SCHEMA_VERSION = 3
+GameConfig.PROFILE_SCHEMA_VERSION = SchemaV4.VERSION
 
-GameConfig.DEFAULT_GEAR_RATIOS = {
-	G1 = 3.25,
-	G2 = 2.15,
-	G3 = 1.55,
-	G4 = 1.18,
-	G5 = 0.94,
-	G6 = 0.78,
-	FinalDrive = 3.90,
-	TwoStepRPM = 0, -- 0 = OFF; unlocked at ECU Stage 2+ (2500..9000 RPM)
+GameConfig.ECONOMY = {
+	JUMP_START_FINE = 200,
+	MAX_BASE_RACE_REWARD = 25000, -- Cap applied BEFORE Gamepass/Boost multipliers
+	FARM_RATING_GAP = 80, -- Car rating gap above opponent before farming taper kicks in
+	FARM_STEPS = { 1.0, 1.0, 1.0, 0.75, 0.55, 0.40 },
 }
+
+function GameConfig.ComputeQuickRaceBaseReward(rating: number): number
+	local r = math.max(50, tonumber(rating) or 100)
+	local raw = math.max(1200, math.floor((r ^ 1.25) * 3.1 / 50 + 0.5) * 50)
+	return math.min(raw, GameConfig.ECONOMY.MAX_BASE_RACE_REWARD)
+end
+
+function GameConfig.ComputeFarmScale(priorWinsVsOpp: number, playerRating: number, oppRating: number): number
+	if (playerRating - oppRating) < GameConfig.ECONOMY.FARM_RATING_GAP then
+		return 1.0
+	end
+	local steps = GameConfig.ECONOMY.FARM_STEPS
+	local idx = math.clamp(math.floor(priorWinsVsOpp) + 1, 1, #steps)
+	return steps[idx]
+end
+
+GameConfig.DEFAULT_GEAR_RATIOS = SchemaV4.DEFAULT_GEAR_RATIOS
 
 -- Lookup helpers
 function GameConfig.FindCarById(carId: string): any?
@@ -124,6 +143,18 @@ function GameConfig.GetStoryTotalEvents(): number
 	return StoryData.GetTotalEventCount()
 end
 
+function GameConfig.GetStoryChoiceForEvent(eventId: string): any?
+	return StoryData.GetChoiceForEvent(eventId)
+end
+
+function GameConfig.FindStoryChoiceById(choiceId: string): any?
+	return StoryData.FindChoiceById(choiceId)
+end
+
+function GameConfig.FindStoryCollectibleById(colId: string): any?
+	return StoryData.FindCollectibleById(colId)
+end
+
 function GameConfig.FindTrackById(trackId: string): any?
 	return TracksData.FindById(trackId)
 end
@@ -138,6 +169,10 @@ end
 
 function GameConfig.GetTrackDefaultDistance(trackId: string): string
 	return TracksData.GetDefaultDistance(trackId)
+end
+
+function GameConfig.ResolveTrackWithWeather(track: any, weatherOverride: string?): any
+	return TracksData.ResolveWithWeather(track, weatherOverride)
 end
 
 function GameConfig.FindSpoilerById(spoilerId: string): any?
@@ -164,45 +199,9 @@ function GameConfig.FindUpgradeAnyCategory(upgradeId: string): (any?, string?)
 	return UpgradesData.FindPartAnyCategory(upgradeId)
 end
 
--- Per-car GarageSlot factory (Schema v2)
+-- Per-car GarageSlot factory (Schema v4)
 function GameConfig.CreateDefaultCarSlot(carId: string, defaultSpoiler: string?): any
-	local car = CarsData.GetById(carId)
-	local defCos = car.DefaultCosmetics
-	local defaultColor = (defCos and defCos.Paint) or car.DefaultColor or { 225, 55, 55 }
-	local defaultRim = (defCos and defCos.RimColor) or { 205, 210, 218 }
-	local defaultUG = (defCos and defCos.UnderglowColor) or { 45, 225, 255 }
-	local resolvedSpoiler = defaultSpoiler
-		or (defCos and defCos.Spoiler)
-		or (if carId == "civic_92" then "ducktail" else "none")
-	return {
-		OwnedUpgrades = UpgradesData.CreateDefaultOwned(),
-		Equipped = UpgradesData.CreateDefaultEquipped(),
-		Cosmetics = {
-			Paint = { defaultColor[1], defaultColor[2], defaultColor[3] },
-			RimColor = { defaultRim[1], defaultRim[2], defaultRim[3] },
-			Spoiler = resolvedSpoiler,
-			RideHeight = if defCos and type(defCos.RideHeight) == "number" then defCos.RideHeight else 0.0,
-			Livery = (defCos and defCos.Livery) or "none",
-			UnderglowEnabled = if defCos and defCos.UnderglowEnabled == true then true else false,
-			UnderglowColor = { defaultUG[1], defaultUG[2], defaultUG[3] },
-			TireLettering = (defCos and defCos.TireLettering) or "none",
-			SmokeColor = (defCos and defCos.SmokeColor) or "default",
-			FlameColor = (defCos and defCos.FlameColor) or "default",
-		},
-		Tuning = {
-			G1 = GameConfig.DEFAULT_GEAR_RATIOS.G1,
-			G2 = GameConfig.DEFAULT_GEAR_RATIOS.G2,
-			G3 = GameConfig.DEFAULT_GEAR_RATIOS.G3,
-			G4 = GameConfig.DEFAULT_GEAR_RATIOS.G4,
-			G5 = GameConfig.DEFAULT_GEAR_RATIOS.G5,
-			G6 = GameConfig.DEFAULT_GEAR_RATIOS.G6,
-			FinalDrive = GameConfig.DEFAULT_GEAR_RATIOS.FinalDrive,
-			TwoStepRPM = GameConfig.DEFAULT_GEAR_RATIOS.TwoStepRPM,
-		},
-		BestQuarterET = 99.999,
-		BestEighthET = 99.999,
-		BestTrapMPH = 0,
-	}
+	return SchemaV4.CreateDefaultCarSlot(carId, defaultSpoiler)
 end
 
 -- Safe helper that resolves the active (or specified) car's GarageSlot on both v2 and legacy v1 tables
@@ -230,77 +229,7 @@ function GameConfig.GetCarSlot(profile: any, carId: string?): any
 end
 
 function GameConfig.CreateDefaultProfile(): any
-	local starterId = "civic_92"
-	return {
-		SchemaVersion = GameConfig.PROFILE_SCHEMA_VERSION,
-		Cash = 3500,
-		SelectedCar = starterId,
-		OwnedCars = { [starterId] = true },
-		GarageSlots = {
-			[starterId] = GameConfig.CreateDefaultCarSlot(starterId, "ducktail"),
-		},
-		Stats = {
-			Wins = 0,
-			Losses = 0,
-			TournamentsWon = 0,
-			BestQuarterET = 99.999,
-			BestEighthET = 99.999,
-			BestHalfET = 99.999,
-			BestMileET = 99.999,
-			BestTrapMPH = 0,
-		},
-		Story = {
-			CurrentChapter = 1,
-			Reputation = 0,
-			CompletedEvents = {},
-			UnlockedTracks = { alpine_highway = true },
-			ClaimedBossCars = {},
-		},
-		PvP = {
-			ELO = 1000,
-			Wins = 0,
-			Losses = 0,
-			WinStreak = 0,
-			BestELO = 1000,
-		},
-		Retention = {
-			FirstJoinUnix = 0,
-			OnboardingClaimed = false,
-			WinStreak = 0,
-			BestWinStreak = 0,
-			LoginStreakDay = 0,
-			LastStreakDate = "",
-			ContractDate = "",
-			ContractProgress = {},
-			ClaimedContracts = {},
-			AllContractsBonusDate = "",
-			RedeemedCodes = {},
-			GroupRewardClaimed = false,
-			TestDrivesUsed = {},
-		},
-		Monetization = {
-			CrateKeys = 0,
-			CratesOpened = 0,
-			StarterPackPurchased = false,
-			OwnedPasses = {
-				DoubleCash = false,
-				VIPClub = false,
-				CustomFlex = false,
-			},
-			ActiveBoosts = {
-				Cash2xUntil = 0,
-				Rep2xUntil = 0,
-			},
-			ProcessedReceipts = {},
-		},
-		Season = {
-			SeasonId = RetentionData.SEASON.Id,
-			XP = 0,
-			PremiumUnlocked = false,
-			ClaimedFree = {},
-			ClaimedPremium = {},
-		},
-	}
+	return SchemaV4.CreateDefaultProfile()
 end
 
 return GameConfig

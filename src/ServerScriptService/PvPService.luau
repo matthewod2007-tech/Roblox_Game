@@ -22,6 +22,7 @@ local ProfileService = require(script.Parent:WaitForChild("ProfileService"))
 local RetentionService = require(script.Parent:WaitForChild("RetentionService"))
 local MonetizationService = require(script.Parent:WaitForChild("MonetizationService"))
 local LeaderboardService = require(script.Parent:WaitForChild("LeaderboardService"))
+local AntiCheatService = require(script.Parent:WaitForChild("AntiCheatService"))
 
 local PvPData = GameConfig.PVP
 local CFG = PvPData.CONFIG
@@ -46,6 +47,7 @@ type QueueEntry = {
 	Rating: number,
 	ClassLetter: string,
 	ELO: number,
+	ProvisionalMatches: number,
 }
 
 type ChallengeEntry = {
@@ -72,8 +74,11 @@ type ParticipantSlot = {
 	ClassLetter: string,
 	TotalHP: number,
 	ELO: number,
+	IsProvisional: boolean,
 	RankName: string,
 	Stats: CarPhysics.CarStats?,
+	Tuning: any?,
+	IdealSplits: CarPhysics.IdealSplits?,
 	StageReady: boolean,
 	Finished: boolean,
 	FalseStart: boolean,
@@ -111,10 +116,59 @@ type FriendCacheEntry = {
 	Offline: { any },
 }
 
+type RematchCacheEntry = {
+	MatchId: string,
+	PlayerA: number,
+	PlayerB: number,
+	Mode: "QUICK_PLAY" | "FRIEND_CHALLENGE" | "DIRECT_CHALLENGE",
+	TrackId: string,
+	DistanceName: string,
+	Wager: number,
+	ExpiresAt: number,
+	RequestedBy: { [number]: boolean },
+}
+
 local queue: { [number]: QueueEntry } = {}
 local challenges: { [string]: ChallengeEntry } = {}
 local activeMatches: { [string]: ActiveMatch } = {}
+local matchSpectators: { [string]: { [number]: Player } } = {}
+local playerSpectatingMatch: { [number]: string } = {}
+
+-- Server-hosted Multiplayer PvP Tournament Lobby (4P / 8P knockout + AI backfill + escrowed buy-in pool)
+local activePvPTourney: any = nil
+local tourneyMatchLinks: { [string]: { RoundIdx: number, HeatIdx: number } } = {}
+
+local function fanOutToSpectators(matchId: string, eventType: string, payload: any)
+	local specs = matchSpectators[matchId]
+	if not specs then
+		return
+	end
+	for uid, sp in pairs(specs) do
+		if sp.Parent == Players then
+			PvPStateEvent:FireClient(sp, eventType, payload)
+		else
+			specs[uid] = nil
+			playerSpectatingMatch[uid] = nil
+		end
+	end
+end
+
+local function clearSpectatorsForMatch(matchId: string)
+	local specs = matchSpectators[matchId]
+	if not specs then
+		return
+	end
+	for uid in pairs(specs) do
+		if playerSpectatingMatch[uid] == matchId then
+			playerSpectatingMatch[uid] = nil
+		end
+	end
+	matchSpectators[matchId] = nil
+end
+
+local advancePvPTourneyAfterMatch: ((matchId: string, winnerUid: number, slotA: MatchSlot, slotB: MatchSlot) -> ())? = nil
 local playerMatchId: { [number]: string } = {}
+local rematchCache: { [string]: RematchCacheEntry } = {}
 local friendCache: { [number]: FriendCacheEntry } = {}
 local serverFriendMatrix: { [number]: { [number]: boolean } } = {}
 local pairEloTimestamps: { [string]: { number } } = {}
@@ -135,6 +189,7 @@ local function ensurePvPProfile(profile: any)
 			Losses = 0,
 			WinStreak = 0,
 			BestELO = CFG.DefaultELO,
+			ProvisionalMatches = 0,
 		}
 	end
 	profile.PvP.ELO = math.max(CFG.MinELO, math.floor(tonumber(profile.PvP.ELO) or CFG.DefaultELO))
@@ -142,6 +197,11 @@ local function ensurePvPProfile(profile: any)
 	profile.PvP.Losses = math.max(0, math.floor(tonumber(profile.PvP.Losses) or 0))
 	profile.PvP.WinStreak = math.max(0, math.floor(tonumber(profile.PvP.WinStreak) or 0))
 	profile.PvP.BestELO = math.max(profile.PvP.ELO, math.floor(tonumber(profile.PvP.BestELO) or CFG.DefaultELO))
+	if profile.PvP.ProvisionalMatches == nil then
+		profile.PvP.ProvisionalMatches = profile.PvP.Wins + profile.PvP.Losses
+	else
+		profile.PvP.ProvisionalMatches = math.max(0, math.floor(tonumber(profile.PvP.ProvisionalMatches) or 0))
+	end
 end
 
 local function buildPlayerVisualSnapshot(player: Player): (any, CarPhysics.CarStats, any, any)
@@ -395,8 +455,11 @@ local function createHumanMatch(
 		ClassLetter = statsA.ClassLetter,
 		TotalHP = statsA.TotalHP,
 		ELO = profA.PvP.ELO,
+		IsProvisional = (profA.PvP.ProvisionalMatches or 0) < CFG.ProvisionalMatchCount,
 		RankName = rankA.Name,
 		Stats = statsA,
+		Tuning = GameConfig.GetCarSlot(profA).Tuning,
+		IdealSplits = CarPhysics.SimulateIdealSplits(statsA, GameConfig.GetCarSlot(profA).Tuning, distFt, GameConfig.GetTrackById(trackId)),
 		StageReady = false,
 		Finished = false,
 		FalseStart = false,
@@ -418,8 +481,11 @@ local function createHumanMatch(
 		ClassLetter = statsB.ClassLetter,
 		TotalHP = statsB.TotalHP,
 		ELO = profB.PvP.ELO,
+		IsProvisional = (profB.PvP.ProvisionalMatches or 0) < CFG.ProvisionalMatchCount,
 		RankName = rankB.Name,
 		Stats = statsB,
+		Tuning = GameConfig.GetCarSlot(profB).Tuning,
+		IdealSplits = CarPhysics.SimulateIdealSplits(statsB, GameConfig.GetCarSlot(profB).Tuning, distFt, GameConfig.GetTrackById(trackId)),
 		StageReady = false,
 		Finished = false,
 		FalseStart = false,
@@ -550,8 +616,11 @@ local function createPracticeBotMatch(player: Player, trackId: string, distanceN
 		ClassLetter = statsA.ClassLetter,
 		TotalHP = statsA.TotalHP,
 		ELO = profA.PvP.ELO,
+		IsProvisional = (profA.PvP.ProvisionalMatches or 0) < CFG.ProvisionalMatchCount,
 		RankName = rankA.Name,
 		Stats = statsA,
+		Tuning = GameConfig.GetCarSlot(profA).Tuning,
+		IdealSplits = CarPhysics.SimulateIdealSplits(statsA, GameConfig.GetCarSlot(profA).Tuning, distFt, GameConfig.GetTrackById(resolvedTrack)),
 		StageReady = false,
 		Finished = false,
 		FalseStart = false,
@@ -574,6 +643,7 @@ local function createPracticeBotMatch(player: Player, trackId: string, distanceN
 		ClassLetter = statsA.ClassLetter,
 		TotalHP = math.floor(statsA.TotalHP * 0.98),
 		ELO = botElo,
+		IsProvisional = false,
 		RankName = botRank.Name,
 		Stats = nil,
 		StageReady = true,
@@ -688,6 +758,12 @@ local function advanceMatchToStaging(match: ActiveMatch)
 			})
 		end
 	end
+	fanOutToSpectators(match.Id, "SPECTATE_STAGING", {
+		MatchId = match.Id,
+		TreeStartTime = match.TreeStartTime,
+		GreenTime = match.GreenTime,
+		ServerTime = serverNow,
+	})
 end
 
 local function resolveMatch(match: ActiveMatch)
@@ -696,6 +772,7 @@ local function resolveMatch(match: ActiveMatch)
 	end
 	match.Phase = "RESOLVED"
 	activeMatches[match.Id] = nil
+	AntiCheatService.ClearMatchTelemetry(match.Id)
 
 	local uidA = match.Participants[1]
 	local uidB = match.Participants[2]
@@ -765,27 +842,42 @@ local function resolveMatch(match: ActiveMatch)
 	if eloCounted then
 		recordPairElo(uidA, uidB)
 		if winnerUid == 0 then
-			local dA, dB = PvPData.ComputeEloDelta(slotA.ELO, slotB.ELO, true)
+			local dA, dB = PvPData.ComputeEloDelta(slotA.ELO, slotB.ELO, true, slotA.IsProvisional, slotB.IsProvisional)
 			eloDeltaByUid[uidA] = dA
 			eloDeltaByUid[uidB] = dB
 		elseif winnerUid == uidA then
-			local dW, dL = PvPData.ComputeEloDelta(slotA.ELO, slotB.ELO, false)
+			local dW, dL = PvPData.ComputeEloDelta(slotA.ELO, slotB.ELO, false, slotA.IsProvisional, slotB.IsProvisional)
 			eloDeltaByUid[uidA] = dW
 			eloDeltaByUid[uidB] = dL
 		else
-			local dW, dL = PvPData.ComputeEloDelta(slotB.ELO, slotA.ELO, false)
+			local dW, dL = PvPData.ComputeEloDelta(slotB.ELO, slotA.ELO, false, slotB.IsProvisional, slotA.IsProvisional)
 			eloDeltaByUid[uidB] = dW
 			eloDeltaByUid[uidA] = dL
 		end
 	end
 
+	-- Cache match for 15-second one-tap Quick Rematch (human PvP only)
+	if isHumanPvP and match.Mode ~= "PRACTICE_BOT" then
+		rematchCache[match.Id] = {
+			MatchId = match.Id,
+			PlayerA = uidA,
+			PlayerB = uidB,
+			Mode = match.Mode,
+			TrackId = match.TrackId,
+			DistanceName = match.DistanceName,
+			Wager = match.Wager,
+			ExpiresAt = os.clock() + CFG.RematchOfferSec,
+			RequestedBy = {},
+		}
+	end
+
 	local avgRating = math.floor((slotA.Rating + slotB.Rating) * 0.5)
 	local distScale = GameConfig.TRACK.DISTANCE_REWARD_SCALE[match.DistanceName] or 1.0
-	local rawPurse = math.max(1500, math.floor((avgRating ^ 1.38) * 2.35 / 50 + 0.5) * 50)
+	local rawPurse = math.floor(GameConfig.ComputeQuickRaceBaseReward(avgRating) * 1.15)
 	if not isHumanPvP then
 		rawPurse = math.floor(rawPurse * 0.85)
 	end
-	local basePurse = math.floor(rawPurse * distScale)
+	local basePurse = math.min(math.floor(rawPurse * distScale), GameConfig.ECONOMY.MAX_BASE_RACE_REWARD)
 	local totalEscrowPot = (match.Escrow[uidA] or 0) + (match.Escrow[uidB] or 0)
 
 	-- Pay out / update each real participant
@@ -803,12 +895,12 @@ local function resolveMatch(match: ActiveMatch)
 
 		local isDraw = (winnerUid == 0)
 		local won = (winnerUid == me.UserId)
-		local shiftBonus = if me.Forfeited then 0 else (me.PerfectShifts * 120)
+		local shiftBonus = if (me.Forfeited or (not won and not isDraw)) then 0 else (me.PerfectShifts * 120)
 		local purseReward = if me.Forfeited
 			then 0
-			elseif won then (basePurse + shiftBonus)
+			elseif won then math.min(basePurse + shiftBonus, GameConfig.ECONOMY.MAX_BASE_RACE_REWARD)
 			elseif isDraw then (math.floor(basePurse * 0.5) + math.floor(shiftBonus * 0.5))
-			else (math.floor(basePurse * 0.30) + math.floor(shiftBonus * 0.5))
+			else 0 -- Losses earn $0 purse cash
 
 		-- Retention / Pass multipliers apply to base purse (skip on forfeit so rage-quitting earns nothing!)
 		local retProg = if me.Forfeited
@@ -850,6 +942,13 @@ local function resolveMatch(match: ActiveMatch)
 		local totalCashAdded = finalPurse + wagerPayout
 		prof.Cash += totalCashAdded
 
+		-- Jump-Start Fine ($200 deducted on false start, clamped so Cash >= 0)
+		local jumpStartFine = 0
+		if me.FalseStart and not me.Forfeited then
+			jumpStartFine = math.min(math.max(0, prof.Cash or 0), GameConfig.ECONOMY.JUMP_START_FINE)
+			prof.Cash = math.max(0, (prof.Cash or 0) - jumpStartFine)
+		end
+
 		-- Career stats
 		if won then
 			prof.Stats.Wins = (prof.Stats.Wins or 0) + 1
@@ -867,6 +966,7 @@ local function resolveMatch(match: ActiveMatch)
 				prof.PvP.Losses += 1
 				prof.PvP.WinStreak = 0
 			end
+			prof.PvP.ProvisionalMatches = (prof.PvP.ProvisionalMatches or 0) + 1
 			prof.PvP.ELO = math.max(CFG.MinELO, prof.PvP.ELO + eloDelta)
 			if prof.PvP.ELO > prof.PvP.BestELO then
 				prof.PvP.BestELO = prof.PvP.ELO
@@ -962,6 +1062,14 @@ local function resolveMatch(match: ActiveMatch)
 			OpponentUserId = opp.UserId,
 			OpponentName = opp.DisplayName,
 			OpponentIsBot = opp.IsBot,
+			OpponentClassLetter = opp.ClassLetter,
+			OpponentRating = opp.Rating,
+			OpponentELO = opp.ELO,
+			RematchAvailable = isHumanPvP,
+			RematchExpireSec = if isHumanPvP then CFG.RematchOfferSec else 0,
+			IsProvisional = isHumanPvP and ((prof.PvP.ProvisionalMatches or 0) < CFG.ProvisionalMatchCount),
+			ProvisionalMatches = prof.PvP.ProvisionalMatches or 0,
+			ProvisionalTotal = CFG.ProvisionalMatchCount,
 			PlayerET = me.PlayerET,
 			OpponentET = opp.PlayerET,
 			ReactionTime = me.ReactionTime,
@@ -974,6 +1082,7 @@ local function resolveMatch(match: ActiveMatch)
 			WagerPayout = wagerPayout,
 			WagerNet = wagerNet,
 			TotalReward = totalCashAdded,
+			JumpStartFine = jumpStartFine,
 			NewRecord = newRecord,
 			EloDelta = eloDelta,
 			NewELO = prof.PvP.ELO,
@@ -998,6 +1107,22 @@ local function resolveMatch(match: ActiveMatch)
 	settleParticipant(slotA, slotB)
 	settleParticipant(slotB, slotA)
 	match.Escrow = {}
+
+	-- Notify spectators of official result & release spectate bindings
+	fanOutToSpectators(match.Id, "SPECTATE_RESULT", {
+		MatchId = match.Id,
+		WinnerUid = winnerUid,
+		WinnerName = if winnerUid == uidA then slotA.DisplayName elseif winnerUid == uidB then slotB.DisplayName else "DRAW",
+		WinReason = winReason,
+		SlotA = { DisplayName = slotA.DisplayName, ET = slotA.ET, TrapMPH = slotA.TrapMPH, FalseStart = slotA.FalseStart },
+		SlotB = { DisplayName = slotB.DisplayName, ET = slotB.ET, TrapMPH = slotB.TrapMPH, FalseStart = slotB.FalseStart },
+	})
+	clearSpectatorsForMatch(match.Id)
+
+	if advancePvPTourneyAfterMatch and tourneyMatchLinks[match.Id] then
+		advancePvPTourneyAfterMatch(match.Id, winnerUid, slotA, slotB)
+	end
+
 	broadcastLobbyDirty()
 end
 
@@ -1050,7 +1175,19 @@ local function tryMatchQuickPlay()
 					local rDiff = math.abs(a.Rating - b.Rating)
 					local eDiff = math.abs(a.ELO - b.ELO)
 
-					if rDiff <= ratingWindow and eDiff <= eloWindow then
+					-- Provisional newbie guard: avoid matching provisional (<10 matches) vs veterans (>1300 ELO) until window expands
+					local aProv = a.ProvisionalMatches < CFG.ProvisionalMatchCount
+					local bProv = b.ProvisionalMatches < CFG.ProvisionalMatchCount
+					local blockedByVeteranGuard = false
+					if waitSec < CFG.ProvisionalGuardDurationSec then
+						if (aProv and not bProv and b.ELO > CFG.ProvisionalVeteranEloCap)
+							or (bProv and not aProv and a.ELO > CFG.ProvisionalVeteranEloCap)
+						then
+							blockedByVeteranGuard = true
+						end
+					end
+
+					if (not blockedByVeteranGuard) and rDiff <= ratingWindow and eDiff <= eloWindow then
 						local score = rDiff + eDiff * 0.45
 						if score < bestScore then
 							bestScore = score
@@ -1261,24 +1398,28 @@ function PvPService.GetLobbyState(player: Player): any
 	end
 
 	local myQ = queue[uid]
+	local onlineCount = #Players:GetPlayers()
 	local queueState = if myQ
 		then {
 			InQueue = true,
 			ElapsedSec = math.max(0, math.floor(os.clock() - myQ.JoinedAt)),
+			EstimatedWaitSec = PvPData.EstimateWaitSec(onlineCount, qCount, os.clock() - myQ.JoinedAt),
 			TrackId = myQ.TrackId,
 			DistanceName = myQ.DistanceName,
 			Wager = myQ.Wager,
+			ClassLetter = myQ.ClassLetter,
 			RatingWindow = math.floor(CFG.InitialRatingWindow + (os.clock() - myQ.JoinedAt) * CFG.RatingExpandPerSec),
-			CanPracticeFallback = ((os.clock() - myQ.JoinedAt) >= CFG.BotOfferDelaySec) or (#Players:GetPlayers() <= 1),
+			CanPracticeFallback = ((os.clock() - myQ.JoinedAt) >= CFG.BotOfferDelaySec) or (onlineCount <= 1),
 		}
 		else {
 			InQueue = false,
+			EstimatedWaitSec = PvPData.EstimateWaitSec(onlineCount, qCount, 0),
 		}
 
 	return {
 		Success = true,
 		ServerTime = os.time(),
-		OnlineCount = #Players:GetPlayers(),
+		OnlineCount = onlineCount,
 		QueueCount = qCount,
 		MyPvP = {
 			ELO = myProf.PvP.ELO,
@@ -1286,6 +1427,9 @@ function PvPService.GetLobbyState(player: Player): any
 			Wins = myProf.PvP.Wins,
 			Losses = myProf.PvP.Losses,
 			WinStreak = myProf.PvP.WinStreak,
+			ProvisionalMatches = myProf.PvP.ProvisionalMatches or 0,
+			ProvisionalTotal = CFG.ProvisionalMatchCount,
+			IsProvisional = (myProf.PvP.ProvisionalMatches or 0) < CFG.ProvisionalMatchCount,
 			RankName = myRank.Name,
 			RankColor = myRank.Color,
 			NextELO = myRank.NextELO,
@@ -1345,6 +1489,7 @@ function PvPService.JoinQueue(player: Player, opts: any): any
 		Rating = stats.Rating,
 		ClassLetter = stats.ClassLetter,
 		ELO = prof.PvP.ELO,
+		ProvisionalMatches = prof.PvP.ProvisionalMatches or 0,
 	}
 
 	-- Immediately attempt matchmaking
@@ -1379,6 +1524,74 @@ function PvPService.StartPracticeMatch(player: Player, opts: any): any
 		return { Success = false, Message = err or "Unable to start practice match." }
 	end
 	return { Success = true, Message = "Practice Rival matched!" }
+end
+
+-- One-tap Quick Rematch (15s window, reuses wager & distance, respects FriendMaxEloMatchesPerHour)
+function PvPService.RequestRematch(player: Player, matchId: any): any
+	if type(matchId) ~= "string" then
+		return { Success = false, Expired = true, Message = "Rematch window expired." }
+	end
+	local entry = rematchCache[matchId]
+	if not entry or os.clock() > entry.ExpiresAt then
+		rematchCache[matchId] = nil
+		return { Success = false, Expired = true, Message = "Quick Rematch expired (15s window)." }
+	end
+
+	local uid = player.UserId
+	if uid ~= entry.PlayerA and uid ~= entry.PlayerB then
+		return { Success = false, Message = "You were not in that match." }
+	end
+	if playerMatchId[uid] then
+		return { Success = false, Message = "You are already in a match." }
+	end
+
+	local oppUid = if uid == entry.PlayerA then entry.PlayerB else entry.PlayerA
+	local oppPlayer = Players:GetPlayerByUserId(oppUid)
+	if not oppPlayer or oppPlayer.Parent ~= Players then
+		rematchCache[matchId] = nil
+		return { Success = false, Expired = true, Message = "Opponent left the server." }
+	end
+	if playerMatchId[oppUid] then
+		return { Success = false, Message = "Opponent is already in another race." }
+	end
+
+	local myProf = ProfileService.GetProfile(player)
+	if entry.Wager > 0 and (myProf.Cash or 0) < entry.Wager then
+		return { Success = false, Message = "Not enough cash to cover rematch wager!" }
+	end
+
+	entry.RequestedBy[uid] = true
+	if entry.RequestedBy[oppUid] then
+		-- Both players accepted -> instant rematch launch!
+		rematchCache[matchId] = nil
+		local pA = Players:GetPlayerByUserId(entry.PlayerA)
+		local pB = Players:GetPlayerByUserId(entry.PlayerB)
+		if not pA or not pB then
+			return { Success = false, Expired = true, Message = "Opponent unavailable." }
+		end
+		local ok, err = createHumanMatch(pA, pB, entry.Mode, entry.TrackId, entry.DistanceName, entry.Wager)
+		if not ok then
+			return { Success = false, Message = err or "Unable to launch rematch." }
+		end
+		return { Success = true, Started = true, Message = "Quick Rematch starting!" }
+	end
+
+	local remSec = math.max(1, math.ceil(entry.ExpiresAt - os.clock()))
+	sendEvent(oppPlayer, "REMATCH_OFFERED", {
+		MatchId = matchId,
+		FromUserId = uid,
+		FromName = getDisplayName(player),
+		Wager = entry.Wager,
+		DistanceName = entry.DistanceName,
+		TrackId = entry.TrackId,
+		RemainingSec = remSec,
+	})
+	return {
+		Success = true,
+		WaitingForOpponent = true,
+		RemainingSec = remSec,
+		Message = string.format("Rematch requested! Waiting on %s (%ds)...", getDisplayName(oppPlayer), remSec),
+	}
 end
 
 function PvPService.SendChallenge(player: Player, targetUserId: any, opts: any): any
@@ -1615,23 +1828,42 @@ PvPClientAction.OnServerEvent:Connect(function(player: Player, action: any, payl
 		local trapMPH = math.clamp(tonumber(payload.TrapMPH) or 0, 0, 480)
 		local perfectShifts = math.clamp(math.floor(tonumber(payload.PerfectShifts) or 0), 0, 14)
 
-		-- Anti-cheat: validate ET against active car's physical floor AND server wall-clock elapsed time
-		local minValidET = if mySlot.Stats
-			then CarPhysics.EstimateMinValidET(mySlot.Stats, match.TargetDistFt, track)
-			else 3.5
-		if rawET < minValidET * 0.78 then
-			rawET = minValidET
-		end
-		if match.GreenTime > 0 then
-			local wallElapsed = math.max(0.5, serverNow - match.GreenTime + 0.35)
-			if rawET < wallElapsed * 0.72 then
-				rawET = math.max(minValidET, serverNow - match.GreenTime)
+		-- Anti-Cheat v2: validate ET, splits, trap speed & server wall-clock via CarPhysics
+		local wallElapsed = if match.GreenTime > 0 then math.max(0.5, serverNow - match.GreenTime + 0.35) else nil
+		local acRejected = false
+		if mySlot.Stats then
+			local acRes = AntiCheatService.ValidateRun(player, mySlot.Stats, mySlot.Tuning, track, match.TargetDistFt, {
+				PlayerET = rawET,
+				ReactionTime = rt,
+				ThirtyFt = tonumber(payload.ThirtyFt),
+				SixtyFt = sixtyFt,
+				HundredFt = tonumber(payload.HundredFt),
+				TrapMPH = trapMPH,
+				PerfectShifts = perfectShifts,
+				FalseStart = false,
+				WallElapsedSec = wallElapsed,
+			})
+			if acRes.Rejected then
+				acRejected = true
+				warn(
+					string.format(
+						"[AntiCheat] Rejected PvP finish from %s in match %s: %s",
+						player.Name,
+						match.Id,
+						table.concat(acRes.Reasons, "; ")
+					)
+				)
 			end
 		end
 
 		mySlot.Finished = true
-		mySlot.FalseStart = false
-		mySlot.PlayerET = math.floor(rawET * 1000 + 0.5) / 1000
+		if acRejected then
+			mySlot.FalseStart = true
+			mySlot.PlayerET = 99.999
+		else
+			mySlot.FalseStart = false
+			mySlot.PlayerET = math.floor(rawET * 1000 + 0.5) / 1000
+		end
 		mySlot.ReactionTime = rt
 		mySlot.SixtyFt = sixtyFt
 		mySlot.TrapMPH = trapMPH
@@ -1661,6 +1893,7 @@ PvPClientAction.OnServerEvent:Connect(function(player: Player, action: any, payl
 			-- Clean early cancel before staging: refund escrow!
 			match.Phase = "RESOLVED"
 			activeMatches[match.Id] = nil
+	AntiCheatService.ClearMatchTelemetry(match.Id)
 			playerMatchId[match.Participants[1]] = nil
 			if match.Participants[2] > 0 then
 				playerMatchId[match.Participants[2]] = nil
@@ -1702,25 +1935,556 @@ PvPTelemetry.OnServerEvent:Connect(function(player: Player, packet: any)
 		return
 	end
 
+	local mySlot = match.Slots[uid]
 	local oppUid = if match.Participants[1] == uid then match.Participants[2] else match.Participants[1]
 	local oppSlot = match.Slots[oppUid]
 	if not oppSlot or oppSlot.IsBot or not oppSlot.Player then
 		return
 	end
 
-	PvPTelemetry:FireClient(oppSlot.Player, {
+	local serverNow = workspace:GetServerTimeNow()
+	local rawDist = math.clamp(tonumber(packet.DistFt) or 0, -30, match.TargetDistFt + 600)
+	local rawSpeed = math.clamp(tonumber(packet.SpeedFtSec) or 0, 0, 750)
+	local _okSample, safeDist, safeSpeed = AntiCheatService.VerifyPvPTelemetrySample(
+		player,
+		matchId,
+		rawDist,
+		rawSpeed,
+		if mySlot then mySlot.IdealSplits else nil,
+		match.GreenTime,
+		serverNow
+	)
+
+	local outPacket = {
 		MatchId = matchId,
-		DistFt = math.clamp(tonumber(packet.DistFt) or 0, -30, match.TargetDistFt + 600),
-		SpeedFtSec = math.clamp(tonumber(packet.SpeedFtSec) or 0, 0, 750),
+		Lane = if match.Participants[1] == uid then "A" else "B",
+		DistFt = safeDist,
+		SpeedFtSec = safeSpeed,
 		PitchDeg = math.clamp(tonumber(packet.PitchDeg) or 0, -5, 10),
 		Wheelspin = math.clamp(tonumber(packet.Wheelspin) or 0, 0, 1),
 		NosActive = packet.NosActive == true,
 		Backfire = packet.Backfire == true,
 		Braking = packet.Braking == true,
 		TireTemp = math.clamp(tonumber(packet.TireTemp) or 22, 0, 100),
-		SentAt = workspace:GetServerTimeNow(),
-	})
+		SentAt = serverNow,
+	}
+	PvPTelemetry:FireClient(oppSlot.Player, outPacket)
+
+	-- Fan out 20Hz live telemetry to all spectators watching this match!
+	local specs = matchSpectators[matchId]
+	if specs then
+		for sUid, sp in pairs(specs) do
+			if sp.Parent == Players then
+				PvPTelemetry:FireClient(sp, outPacket)
+			else
+				specs[sUid] = nil
+				playerSpectatingMatch[sUid] = nil
+			end
+		end
+	end
 end)
+
+---------------------------------------------------------------------
+-- LIVE SPECTATE MODE (ACTIVE MATCHES + 20HZ FAN-OUT)
+---------------------------------------------------------------------
+function PvPService.GetActiveMatches(_player: Player): { any }
+	local list: { any } = {}
+	for matchId, m in pairs(activeMatches) do
+		if m.Phase ~= "RESOLVED" then
+			local slotA = m.Slots[m.Participants[1]]
+			local slotB = m.Slots[m.Participants[2]]
+			if slotA and slotB then
+				local specCount = 0
+				if matchSpectators[matchId] then
+					for _ in pairs(matchSpectators[matchId]) do
+						specCount += 1
+					end
+				end
+				table.insert(list, {
+					MatchId = matchId,
+					TrackId = m.TrackId,
+					DistanceName = m.DistanceName,
+					Wager = m.Wager,
+					Phase = m.Phase,
+					Mode = m.Mode,
+					SpectatorCount = specCount,
+					SlotA = {
+						UserId = slotA.UserId,
+						DisplayName = slotA.DisplayName,
+						CarName = slotA.CarName,
+						ClassLetter = slotA.ClassLetter,
+						Rating = slotA.Rating,
+						ELO = slotA.ELO,
+					},
+					SlotB = {
+						UserId = slotB.UserId,
+						DisplayName = slotB.DisplayName,
+						CarName = slotB.CarName,
+						ClassLetter = slotB.ClassLetter,
+						Rating = slotB.Rating,
+						ELO = slotB.ELO,
+					},
+				})
+			end
+		end
+	end
+	return list
+end
+
+function PvPService.LeaveSpectate(player: Player): any
+	local uid = player.UserId
+	local oldMatchId = playerSpectatingMatch[uid]
+	if oldMatchId and matchSpectators[oldMatchId] then
+		matchSpectators[oldMatchId][uid] = nil
+	end
+	playerSpectatingMatch[uid] = nil
+	return { Success = true }
+end
+
+function PvPService.JoinSpectate(player: Player, matchId: any): any
+	if type(matchId) ~= "string" then
+		return { Success = false, Message = "Invalid match ID." }
+	end
+	local uid = player.UserId
+	if playerMatchId[uid] then
+		return { Success = false, Message = "Finish your own match before spectating!" }
+	end
+	local m = activeMatches[matchId]
+	if not m or m.Phase == "RESOLVED" then
+		return { Success = false, Message = "That match has already ended." }
+	end
+	local slotA = m.Slots[m.Participants[1]]
+	local slotB = m.Slots[m.Participants[2]]
+	if not slotA or not slotB then
+		return { Success = false, Message = "Match slots unavailable." }
+	end
+
+	-- Remove from any previous spectate session or queue
+	PvPService.LeaveSpectate(player)
+	queue[uid] = nil
+
+	if not matchSpectators[matchId] then
+		matchSpectators[matchId] = {}
+	end
+	matchSpectators[matchId][uid] = player
+	playerSpectatingMatch[uid] = matchId
+
+	return {
+		Success = true,
+		Match = {
+			MatchId = m.Id,
+			TrackId = m.TrackId,
+			DistanceName = m.DistanceName,
+			TargetDistFt = m.TargetDistFt,
+			Wager = m.Wager,
+			Phase = m.Phase,
+			TreeStartTime = m.TreeStartTime,
+			GreenTime = m.GreenTime,
+			ServerTime = workspace:GetServerTimeNow(),
+			SlotA = {
+				UserId = slotA.UserId,
+				DisplayName = slotA.DisplayName,
+				CarName = slotA.CarName,
+				ClassLetter = slotA.ClassLetter,
+				Rating = slotA.Rating,
+				Visual = slotA.Visual,
+			},
+			SlotB = {
+				UserId = slotB.UserId,
+				DisplayName = slotB.DisplayName,
+				CarName = slotB.CarName,
+				ClassLetter = slotB.ClassLetter,
+				Rating = slotB.Rating,
+				Visual = slotB.Visual,
+			},
+		},
+	}
+end
+
+---------------------------------------------------------------------
+-- MULTIPLAYER PVP TOURNAMENT LOBBY (4P / 8P KNOCKOUT + AI BACKFILL)
+---------------------------------------------------------------------
+local TOURNEY_READY_SEC = 45
+local VALID_TOURNEY_BUYINS = { [0] = true, [500] = true, [1000] = true, [2500] = true, [5000] = true }
+
+local function buildTourneyPublicState(): any
+	if not activePvPTourney then
+		return nil
+	end
+	local t = activePvPTourney
+	local copy = ProfileService.DeepCopy(t)
+	if t.Status == "LOBBY" then
+		copy.TimeRemainingSec = math.max(0, math.ceil((t.AutoStartAt or 0) - os.clock()))
+	else
+		copy.TimeRemainingSec = 0
+	end
+	return copy
+end
+
+local function broadcastTourneyUpdate()
+	local snap = buildTourneyPublicState()
+	for _, p in ipairs(Players:GetPlayers()) do
+		PvPStateEvent:FireClient(p, "TOURNEY_UPDATE", { Tourney = snap })
+	end
+end
+
+local function launchPvPTourneyRound(roundIdx: number)
+	local t = activePvPTourney
+	if not t or t.Status ~= "ACTIVE" then
+		return
+	end
+	local roundHeats = t.Rounds[roundIdx]
+	if not roundHeats then
+		return
+	end
+	local track = GameConfig.GetTrackById(t.TrackId)
+	local anyPendingLive = false
+
+	for hi, heat in ipairs(roundHeats) do
+		if not heat.Winner and heat.A and heat.B then
+			local pA = if not heat.A.IsBot then Players:GetPlayerByUserId(heat.A.UserId) else nil
+			local pB = if not heat.B.IsBot then Players:GetPlayerByUserId(heat.B.UserId) else nil
+
+			if pA and pB and not playerMatchId[pA.UserId] and not playerMatchId[pB.UserId] then
+				local m = createHumanMatch(pA, pB, t.TrackId, t.DistanceName, 0, "QUICK_PLAY")
+				heat.MatchId = m.Id
+				tourneyMatchLinks[m.Id] = { RoundIdx = roundIdx, HeatIdx = hi }
+				anyPendingLive = true
+			elseif pA and not playerMatchId[pA.UserId] then
+				local m = createPracticeBotMatch(pA, t.TrackId, t.DistanceName)
+				heat.MatchId = m.Id
+				tourneyMatchLinks[m.Id] = { RoundIdx = roundIdx, HeatIdx = hi }
+				anyPendingLive = true
+			elseif pB and not playerMatchId[pB.UserId] then
+				local m = createPracticeBotMatch(pB, t.TrackId, t.DistanceName)
+				heat.MatchId = m.Id
+				tourneyMatchLinks[m.Id] = { RoundIdx = roundIdx, HeatIdx = hi }
+				anyPendingLive = true
+			else
+				-- AI-vs-AI (or disconnected entrant) instant simulation
+				local etA = CarPhysics.ComputeOpponentTargetET(heat.A.TargetET or 12.0, t.DistanceName, track) + (math.random() - 0.5) * 0.25
+				local etB = CarPhysics.ComputeOpponentTargetET(heat.B.TargetET or 12.0, t.DistanceName, track) + (math.random() - 0.5) * 0.25
+				heat.Winner = if etA <= etB then heat.A else heat.B
+			end
+		end
+	end
+
+	broadcastTourneyUpdate()
+	if not anyPendingLive then
+		-- All heats in this round were AI-only -> advance immediately!
+		task.defer(function()
+			if advancePvPTourneyAfterMatch then
+				advancePvPTourneyAfterMatch("__AI_ROUND__", 0, ({} :: any), ({} :: any))
+			end
+		end)
+	end
+end
+
+local function startPvPTourneyBracket()
+	local t = activePvPTourney
+	if not t or t.Status ~= "LOBBY" then
+		return
+	end
+	if #t.Entrants == 0 then
+		activePvPTourney = nil
+		broadcastTourneyUpdate()
+		return
+	end
+
+	-- Backfill remaining seats with class-matched AI bots!
+	local avgRating = 220
+	local sum = 0
+	for _, e in ipairs(t.Entrants) do
+		sum += (e.Rating or 220)
+	end
+	avgRating = math.floor(sum / #t.Entrants)
+
+	local botIdx = 0
+	while #t.Entrants < t.Size do
+		botIdx += 1
+		local botOpp = CarPhysics.GenerateQuickRaceOpponent({ Rating = avgRating, TotalHP = 300, Weight = 2800 } :: any)
+		table.insert(t.Entrants, {
+			UserId = -(5000 + botIdx),
+			DisplayName = botOpp.Name .. " [AI]",
+			CarId = botOpp.CarId,
+			Rating = botOpp.Rating or avgRating,
+			TargetET = botOpp.TargetQuarterET or 12.0,
+			IsBot = true,
+		})
+	end
+
+	t.Status = "ACTIVE"
+	t.CurrentRound = 1
+	t.Rounds = {}
+	local numRounds = if t.Size == 8 then 3 else 2
+	local heatsInR1 = math.floor(t.Size / 2)
+	t.Rounds[1] = {}
+	for i = 1, heatsInR1 do
+		table.insert(t.Rounds[1], {
+			A = t.Entrants[(i - 1) * 2 + 1],
+			B = t.Entrants[(i - 1) * 2 + 2],
+			Winner = nil,
+			MatchId = nil,
+		})
+	end
+	for r = 2, numRounds do
+		t.Rounds[r] = {}
+		local hCount = math.floor(heatsInR1 / (2 ^ (r - 1)))
+		for _ = 1, hCount do
+			table.insert(t.Rounds[r], { A = nil, B = nil, Winner = nil, MatchId = nil })
+		end
+	end
+
+	broadcastTourneyUpdate()
+	launchPvPTourneyRound(1)
+end
+
+advancePvPTourneyAfterMatch = function(matchId: string, winnerUid: number, _slotA: MatchSlot, _slotB: MatchSlot)
+	local t = activePvPTourney
+	if not t or t.Status ~= "ACTIVE" then
+		tourneyMatchLinks[matchId] = nil
+		return
+	end
+	local link = tourneyMatchLinks[matchId]
+	tourneyMatchLinks[matchId] = nil
+
+	if link then
+		local rHeats = t.Rounds[link.RoundIdx]
+		local heat = rHeats and rHeats[link.HeatIdx]
+		if heat and not heat.Winner then
+			if winnerUid ~= 0 and heat.A and heat.A.UserId == winnerUid then
+				heat.Winner = heat.A
+			elseif winnerUid ~= 0 and heat.B and heat.B.UserId == winnerUid then
+				heat.Winner = heat.B
+			else
+				heat.Winner = heat.A or heat.B
+			end
+		end
+	end
+
+	local curHeats = t.Rounds[t.CurrentRound]
+	if not curHeats then
+		return
+	end
+	for _, h in ipairs(curHeats) do
+		if not h.Winner then
+			broadcastTourneyUpdate()
+			return -- Waiting for sibling heats in this round to finish
+		end
+	end
+
+	-- Entire round finished! Advance to next round or crown Champion
+	local nextRound = t.CurrentRound + 1
+	if t.Rounds[nextRound] then
+		local nHeats = t.Rounds[nextRound]
+		for i = 1, #nHeats do
+			nHeats[i].A = curHeats[(i - 1) * 2 + 1].Winner
+			nHeats[i].B = curHeats[(i - 1) * 2 + 2].Winner
+		end
+		t.CurrentRound = nextRound
+		broadcastTourneyUpdate()
+		task.delay(3.5, function()
+			if activePvPTourney == t and t.Status == "ACTIVE" then
+				launchPvPTourneyRound(nextRound)
+			end
+		end)
+	else
+		-- TOURNAMENT COMPLETE!
+		local champ = curHeats[1] and curHeats[1].Winner
+		t.Status = "FINISHED"
+		t.Champion = champ
+		local prizePool = t.PrizePool or 0
+		if champ and not champ.IsBot then
+			local champPlayer = Players:GetPlayerByUserId(champ.UserId)
+			if champPlayer then
+				local prof = ProfileService.GetProfile(champPlayer)
+				local bonus = math.max(1500, prizePool)
+				prof.Cash += bonus
+				prof.Stats.TournamentsWon = (prof.Stats.TournamentsWon or 0) + 1
+				ProfileService.MarkDirty(champPlayer)
+				ProfileService.UpdateLeaderstats(champPlayer, prof)
+				ProfileService.SaveProfile(champPlayer)
+			end
+			LeaderboardService.BroadcastFlex(
+				"PVP TOURNAMENT CHAMPION!",
+				string.format("%s won the %d-Player PvP Tournament ($%d Pool)!", tostring(champ.DisplayName), t.Size, math.max(1500, prizePool)),
+				{ 255, 205, 55 }
+			)
+		end
+		broadcastTourneyUpdate()
+		task.delay(18, function()
+			if activePvPTourney == t and t.Status == "FINISHED" then
+				activePvPTourney = nil
+				broadcastTourneyUpdate()
+			end
+		end)
+	end
+end
+
+function PvPService.HandleTourneyAction(player: Player, action: any, opts: any): any
+	if type(action) ~= "string" then
+		return { Success = false, Message = "Invalid tournament action." }
+	end
+	local uid = player.UserId
+
+	if action == "GET_STATE" then
+		return { Success = true, Tourney = buildTourneyPublicState() }
+	end
+
+	if action == "CREATE" then
+		if activePvPTourney and activePvPTourney.Status ~= "FINISHED" then
+			return { Success = false, Message = "A server PvP Tournament is already active!", Tourney = buildTourneyPublicState() }
+		end
+		if playerMatchId[uid] then
+			return { Success = false, Message = "Finish your current match first!" }
+		end
+		local o = if type(opts) == "table" then opts else {}
+		local size = if tonumber(o.Size) == 8 then 8 else 4
+		local buyIn = tonumber(o.BuyIn) or 0
+		if not VALID_TOURNEY_BUYINS[buyIn] then
+			buyIn = 0
+		end
+		local trk = GameConfig.GetTrackById(tostring(o.TrackId or "pro_dragway"))
+		local rawDist = tostring(o.DistanceName or "1/4 Mile")
+		local distName = if GameConfig.TRACK.DISTANCES[rawDist] then rawDist else GameConfig.GetTrackDefaultDistance(trk.Id)
+
+		local prof = ProfileService.GetProfile(player)
+		if prof.Cash < buyIn then
+			return { Success = false, Message = string.format("Need $%d buy-in!", buyIn) }
+		end
+		if buyIn > 0 then
+			prof.Cash -= buyIn
+			ProfileService.MarkDirty(player)
+			ProfileService.UpdateLeaderstats(player, prof)
+		end
+
+		local stats = CarPhysics.ComputeStats(prof)
+		activePvPTourney = {
+			Id = "pt_" .. tostring(os.time()),
+			HostUserId = uid,
+			HostName = getDisplayName(player),
+			Size = size,
+			BuyIn = buyIn,
+			PrizePool = buyIn,
+			TrackId = trk.Id,
+			DistanceName = distName,
+			Status = "LOBBY",
+			AutoStartAt = os.clock() + TOURNEY_READY_SEC,
+			CurrentRound = 0,
+			Entrants = {
+				{
+					UserId = uid,
+					DisplayName = getDisplayName(player),
+					CarId = prof.SelectedCar,
+					Rating = stats.Rating,
+					TargetET = CarPhysics.EstimateTypicalQuarterET(stats),
+					IsBot = false,
+				},
+			},
+			Rounds = {},
+			Champion = nil,
+		}
+		queue[uid] = nil
+		broadcastTourneyUpdate()
+		return {
+			Success = true,
+			Message = string.format("Created %d-Player PvP Tournament! Waiting for racers...", size),
+			Tourney = buildTourneyPublicState(),
+			Profile = ProfileService.DeepCopy(prof),
+		}
+	elseif action == "JOIN" then
+		local t = activePvPTourney
+		if not t or t.Status ~= "LOBBY" then
+			return { Success = false, Message = "No open PvP Tournament lobby right now." }
+		end
+		if playerMatchId[uid] then
+			return { Success = false, Message = "Finish your current match first!" }
+		end
+		for _, e in ipairs(t.Entrants) do
+			if e.UserId == uid then
+				return { Success = false, Message = "You are already entered!", Tourney = buildTourneyPublicState() }
+			end
+		end
+		if #t.Entrants >= t.Size then
+			return { Success = false, Message = "Tournament lobby is full!" }
+		end
+		local prof = ProfileService.GetProfile(player)
+		local buyIn = t.BuyIn or 0
+		if prof.Cash < buyIn then
+			return { Success = false, Message = string.format("Need $%d buy-in!", buyIn) }
+		end
+		if buyIn > 0 then
+			prof.Cash -= buyIn
+			t.PrizePool = (t.PrizePool or 0) + buyIn
+			ProfileService.MarkDirty(player)
+			ProfileService.UpdateLeaderstats(player, prof)
+		end
+		local stats = CarPhysics.ComputeStats(prof)
+		table.insert(t.Entrants, {
+			UserId = uid,
+			DisplayName = getDisplayName(player),
+			CarId = prof.SelectedCar,
+			Rating = stats.Rating,
+			TargetET = CarPhysics.EstimateTypicalQuarterET(stats),
+			IsBot = false,
+		})
+		queue[uid] = nil
+		if #t.Entrants >= t.Size then
+			startPvPTourneyBracket()
+		else
+			broadcastTourneyUpdate()
+		end
+		return {
+			Success = true,
+			Message = "Joined PvP Tournament!",
+			Tourney = buildTourneyPublicState(),
+			Profile = ProfileService.DeepCopy(prof),
+		}
+	elseif action == "LEAVE" then
+		local t = activePvPTourney
+		if not t or t.Status ~= "LOBBY" then
+			return { Success = false, Message = "Cannot leave once bracket has started." }
+		end
+		local removed = false
+		for i, e in ipairs(t.Entrants) do
+			if e.UserId == uid then
+				table.remove(t.Entrants, i)
+				removed = true
+				break
+			end
+		end
+		if not removed then
+			return { Success = false, Message = "You are not in the lobby." }
+		end
+		local prof = ProfileService.GetProfile(player)
+		if (t.BuyIn or 0) > 0 then
+			prof.Cash += t.BuyIn
+			t.PrizePool = math.max(0, (t.PrizePool or 0) - t.BuyIn)
+			ProfileService.MarkDirty(player)
+			ProfileService.UpdateLeaderstats(player, prof)
+		end
+		if #t.Entrants == 0 then
+			activePvPTourney = nil
+		elseif t.HostUserId == uid then
+			t.HostUserId = t.Entrants[1].UserId
+			t.HostName = t.Entrants[1].DisplayName
+		end
+		broadcastTourneyUpdate()
+		return { Success = true, Message = "Left lobby (buy-in refunded).", Tourney = buildTourneyPublicState(), Profile = ProfileService.DeepCopy(prof) }
+	elseif action == "START_NOW" then
+		local t = activePvPTourney
+		if not t or t.Status ~= "LOBBY" then
+			return { Success = false, Message = "No open lobby to start." }
+		end
+		if t.HostUserId ~= uid and not GameConfig.ADMIN.IsAdmin(player) then
+			return { Success = false, Message = "Only the lobby host can start early!" }
+		end
+		startPvPTourneyBracket()
+		return { Success = true, Message = "Bracket started (AI backfilled open seats)!", Tourney = buildTourneyPublicState() }
+	end
+
+	return { Success = false, Message = "Unknown tournament action." }
+end
 
 ---------------------------------------------------------------------
 -- PLAYER LIFECYCLE HOOKS
@@ -1737,6 +2501,19 @@ end
 
 function PvPService.OnPlayerRemoving(player: Player)
 	local uid = player.UserId
+	PvPService.LeaveSpectate(player)
+	if activePvPTourney and activePvPTourney.Status == "LOBBY" then
+		for i, e in ipairs(activePvPTourney.Entrants) do
+			if e.UserId == uid then
+				table.remove(activePvPTourney.Entrants, i)
+				if #activePvPTourney.Entrants == 0 then
+					activePvPTourney = nil
+				end
+				broadcastTourneyUpdate()
+				break
+			end
+		end
+	end
 	queue[uid] = nil
 	friendCache[uid] = nil
 	lastTelemetryAt[uid] = nil
@@ -1758,6 +2535,7 @@ function PvPService.OnPlayerRemoving(player: Player)
 			if match.Phase == "BURNOUT" then
 				match.Phase = "RESOLVED"
 				activeMatches[match.Id] = nil
+	AntiCheatService.ClearMatchTelemetry(match.Id)
 				playerMatchId[match.Participants[1]] = nil
 				if match.Participants[2] > 0 then
 					playerMatchId[match.Participants[2]] = nil
@@ -1841,6 +2619,18 @@ task.spawn(function()
 			end
 		end
 
+		-- Expire stale rematch offers
+		for mid, rEntry in pairs(rematchCache) do
+			if now >= rEntry.ExpiresAt then
+				rematchCache[mid] = nil
+			end
+		end
+
+		-- Auto-start Multiplayer PvP Tournament lobby when ready timer expires (AI backfill)
+		if activePvPTourney and activePvPTourney.Status == "LOBBY" and now >= (activePvPTourney.AutoStartAt or 0) then
+			startPvPTourneyBracket()
+		end
+
 		-- Run Quick Play matchmaking & send live queue status pulses
 		tryMatchQuickPlay()
 		local qCount = 0
@@ -1853,8 +2643,11 @@ task.spawn(function()
 			sendEvent(entry.Player, "QUEUE_UPDATE", {
 				InQueue = true,
 				ElapsedSec = elapsed,
+				EstimatedWaitSec = PvPData.EstimateWaitSec(onlineCount, qCount, elapsed),
 				QueueCount = qCount,
 				OnlineCount = onlineCount,
+				ClassLetter = entry.ClassLetter,
+				IsProvisional = entry.ProvisionalMatches < CFG.ProvisionalMatchCount,
 				RatingWindow = if elapsed >= 16 then 9999 else math.floor(CFG.InitialRatingWindow + elapsed * CFG.RatingExpandPerSec),
 				CanPracticeFallback = (elapsed >= CFG.BotOfferDelaySec) or (onlineCount <= 1),
 			})

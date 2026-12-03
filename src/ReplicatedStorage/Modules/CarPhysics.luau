@@ -534,32 +534,112 @@ function CarPhysics.GenerateQuickRaceOpponent(playerStats: CarStats): any
 	local playerEstET = CarPhysics.EstimateTypicalQuarterET(playerStats)
 	local difficultySwing = 1.0 + (-ratingOffset / 950) + (math.random() * 0.04 - 0.02)
 	clone.TargetQuarterET = math.floor(math.clamp(playerEstET * difficultySwing, 4.9, 15.4) * 100 + 0.5) / 100
-	clone.Reward = math.max(1200, math.floor((targetRating ^ 1.38) * 2.15 / 50 + 0.5) * 50)
+	clone.Reward = GameConfig.ComputeQuickRaceBaseReward(targetRating)
 	clone.IsQuickRace = true
 	clone.DifficultyLabel = "MATCHED " .. playerStats.ClassLetter
 	return clone
 end
 
--- Rough minimum physically plausible ET for server anti-cheat validation (accounts for distance + track modifiers)
-function CarPhysics.EstimateMinValidET(stats: CarStats, distanceFt: number, trackMods: TrackModifiers?): number
-	local airDensity = if trackMods and trackMods.AirDensity then trackMods.AirDensity else 1.0
-	local gripMult = if trackMods and trackMods.GripMult then trackMods.GripMult else 1.0
-	local aeroMult = if trackMods and trackMods.AeroMult then trackMods.AeroMult else 1.0
+export type IdealSplits = {
+	ET30: number,
+	ET60: number,
+	ET100: number,
+	FinishET: number,
+	MaxTrapMPH: number,
+	MaxSpeedFtSec: number,
+	MaxAccelFtSec2: number,
+}
 
-	local effectiveHP = (stats.TotalHP * airDensity) + stats.NosHP * 0.65
-	local hpPerTon = effectiveHP / (stats.Weight / 2000)
-	local gripBonus = math.clamp(gripMult * 1.14, 0.85, 1.35)
-	local estQuarter = math.clamp(21.5 / (hpPerTon ^ 0.27) / (gripBonus ^ 0.12), 3.9, 18.0)
+-- Deterministic fast-step server/client physics floor simulation:
+-- Simulates an optimal burnout (100% tire temp), full 2-step boost spool,
+-- perfect launch & shift boosts, and full NOS to derive physically plausible split floors.
+function CarPhysics.SimulateIdealSplits(
+	stats: CarStats,
+	tuning: any?,
+	distanceFt: number,
+	trackMods: TrackModifiers?
+): IdealSplits
+	local useTuning = if type(tuning) == "table" then tuning else GameConfig.DEFAULT_GEAR_RATIOS
+	local goalDist = math.max(60, distanceFt or 1320)
+	local state = CarPhysics.CreateSimState(stats)
+	state.TireTemp = 100
+	state.LaunchGripBonus = CarPhysics.ComputeBurnoutGripBonus(100)
+	state.Gear = 1
+	state.RPM = math.clamp(stats.Redline * 0.72, stats.IdleRPM, stats.Redline - 200)
+	state.BoostPSI = stats.MaxPSI
+	state.ShiftBoostTimer = 0.55 -- Optimal launch boost matching PixelCarClient
 
-	if distanceFt <= 700 then
-		return estQuarter * 0.56
-	elseif distanceFt <= 1500 then
-		return estQuarter * 0.70
-	elseif distanceFt <= 2800 then
-		return estQuarter * 1.12 * (aeroMult ^ 0.12)
-	else
-		return estQuarter * 1.78 * (aeroMult ^ 0.16)
+	local dt = 1 / 30
+	local elapsed = 0
+	local maxTime = 45.0
+	local et30 = 0
+	local et60 = 0
+	local et100 = 0
+	local maxSpeed = 0
+	local maxAccel = 0
+	local prevSpeed = 0
+
+	while state.DistanceFt < goalDist and elapsed < maxTime do
+		local prevDist = state.DistanceFt
+		CarPhysics.Step(state, stats, useTuning, 1.0, state.NosRemaining > 0, dt, trackMods)
+		elapsed += dt
+
+		local accel = (state.SpeedFtSec - prevSpeed) / dt
+		if accel > maxAccel then
+			maxAccel = accel
+		end
+		prevSpeed = state.SpeedFtSec
+		if state.SpeedFtSec > maxSpeed then
+			maxSpeed = state.SpeedFtSec
+		end
+
+		-- Linear interpolation for accurate split crossing times
+		local stepDist = math.max(0.001, state.DistanceFt - prevDist)
+		if et30 == 0 and state.DistanceFt >= 30 then
+			local frac = math.clamp((30 - prevDist) / stepDist, 0, 1)
+			et30 = (elapsed - dt) + frac * dt
+		end
+		if et60 == 0 and state.DistanceFt >= 60 then
+			local frac = math.clamp((60 - prevDist) / stepDist, 0, 1)
+			et60 = (elapsed - dt) + frac * dt
+		end
+		if et100 == 0 and state.DistanceFt >= 100 then
+			local frac = math.clamp((100 - prevDist) / stepDist, 0, 1)
+			et100 = (elapsed - dt) + frac * dt
+		end
+
+		-- Perfect automatic upshift when approaching redline
+		if state.Gear < 6 then
+			local gKey = "G" .. tostring(state.Gear)
+			local gearRatio = useTuning[gKey] or GameConfig.DEFAULT_GEAR_RATIOS[gKey] or 1.0
+			local finalDrive = useTuning.FinalDrive or GameConfig.DEFAULT_GEAR_RATIOS.FinalDrive
+			local wheelRPM = CarPhysics.SpeedToRPM(state.SpeedFtSec, gearRatio, finalDrive, stats.IdleRPM)
+			if wheelRPM >= stats.Redline * 0.90 or state.RPM >= stats.Redline * 0.91 then
+				state.Gear += 1
+				state.ShiftBoostTimer = 0.45 -- Perfect shift boost matching PixelCarClient
+				local nextKey = "G" .. tostring(state.Gear)
+				local nextRatio = useTuning[nextKey] or GameConfig.DEFAULT_GEAR_RATIOS[nextKey] or 1.0
+				state.RPM = CarPhysics.SpeedToRPM(state.SpeedFtSec, nextRatio, finalDrive, stats.IdleRPM)
+			end
+		end
 	end
+
+	local finishET = math.max(0.5, elapsed)
+	return {
+		ET30 = if et30 > 0 then et30 else finishET * 0.14,
+		ET60 = if et60 > 0 then et60 else finishET * 0.22,
+		ET100 = if et100 > 0 then et100 else finishET * 0.30,
+		FinishET = finishET,
+		MaxTrapMPH = maxSpeed * 0.681818,
+		MaxSpeedFtSec = maxSpeed,
+		MaxAccelFtSec2 = math.max(35, maxAccel),
+	}
+end
+
+-- Minimum physically plausible ET for server anti-cheat validation (uses dynamic SimulateIdealSplits)
+function CarPhysics.EstimateMinValidET(stats: CarStats, distanceFt: number, trackMods: TrackModifiers?, tuning: any?): number
+	local ideal = CarPhysics.SimulateIdealSplits(stats, tuning, distanceFt, trackMods)
+	return math.max(0.8, ideal.FinishET * 0.92)
 end
 
 return CarPhysics

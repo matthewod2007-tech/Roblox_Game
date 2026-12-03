@@ -29,6 +29,10 @@ export type RaceRenderState = {
 	PlayerBackfire: boolean,
 	PlayerNosActive: boolean,
 	PlayerBraking: boolean,
+	PlayerRPMRatio: number?,
+	PlayerBoostRatio: number?,
+	PlayerTireTemp: number?,
+	PlayerShiftFlash: boolean?,
 	AIDistFt: number,
 	AISpeedFtSec: number,
 	AIPitchDeg: number,
@@ -659,21 +663,89 @@ function PixelWorld2D.Create(playerGui: PlayerGui)
 	local smokeSpawnAccum = 0
 	local playerSmokeTint: Color3? = nil
 
-	local function spawnSmoke(screenX: number, screenY: number, speedPxSec: number, isGarage: boolean, usePlayerTint: boolean?)
+	-- Pooled 2D Skid Marks Ring Buffer (strictly capped at 80 segments for 60fps mobile!)
+	type SkidMark = { Frame: Frame, Active: boolean, WorldX: number, LaneYFrac: number, LengthFt: number }
+	local SKID_POOL_SIZE = 80
+	local skidPool: { SkidMark } = {}
+	for i = 1, SKID_POOL_SIZE do
+		local sf = makeBox(roadLayer, UDim2.fromOffset(-100, 0), UDim2.fromOffset(18, 4), Color3.fromRGB(18, 20, 24), 7, 0.32, "Skid_" .. i)
+		sf.Visible = false
+		table.insert(skidPool, { Frame = sf, Active = false, WorldX = 0, LaneYFrac = 0.72, LengthFt = 3.0 })
+	end
+	local skidCursor = 1
+	local lastPlayerSkidX = -999
+	local lastAISkidX = -999
+
+	local function clearSkidMarks()
+		for _, sm in ipairs(skidPool) do
+			sm.Active = false
+			sm.Frame.Visible = false
+		end
+		lastPlayerSkidX = -999
+		lastAISkidX = -999
+	end
+
+	-- Pooled Wet Puddle Reflections (visible only during Rain)
+	local puddlePool: { { Frame: Frame, BaseX: number, YFrac: number, W: number } } = {}
+	for i = 1, 12 do
+		local pw = 36 + (i % 4) * 18
+		local pf = makeBox(roadLayer, UDim2.fromScale(0, 0), UDim2.fromOffset(pw, 5), Color3.fromRGB(110, 165, 225), 7, 0.68, "Puddle_" .. i)
+		pf.Visible = false
+		table.insert(puddlePool, {
+			Frame = pf,
+			BaseX = (i - 1) * 0.14 + 0.03,
+			YFrac = if i % 2 == 0 then 0.74 else 0.34,
+			W = pw,
+		})
+	end
+
+	-- Atmospheric Rain Mist / Night Tint Overlay
+	local weatherOverlay = makeBox(weatherLayer, UDim2.fromScale(0, 0), UDim2.fromScale(1, 1), Color3.fromRGB(18, 28, 46), 25, 1, "WeatherTint")
+	weatherOverlay.Visible = false
+	local nightOverrideActive = false
+
+	local function getSkidColor(): (Color3, number)
+		if activeWeatherType == "Rain" then
+			return Color3.fromRGB(22, 36, 58), 0.38
+		elseif activeWeatherType == "Snow" then
+			return Color3.fromRGB(165, 182, 204), 0.35
+		elseif activeWeatherType == "Dust" then
+			return Color3.fromRGB(178, 162, 134), 0.38
+		end
+		return Color3.fromRGB(16, 18, 22), 0.28
+	end
+
+	local function dropSkidMark(worldX: number, laneYFrac: number, lengthFt: number)
+		local sm = skidPool[skidCursor]
+		skidCursor = (skidCursor % SKID_POOL_SIZE) + 1
+		sm.Active = true
+		sm.WorldX = worldX
+		sm.LaneYFrac = laneYFrac
+		sm.LengthFt = lengthFt
+		local col, trans = getSkidColor()
+		sm.Frame.BackgroundColor3 = col
+		sm.Frame.BackgroundTransparency = trans
+		sm.Frame.Visible = true
+	end
+
+	local function spawnSmoke(screenX: number, screenY: number, speedPxSec: number, isGarage: boolean, usePlayerTint: boolean?, tireTemp: number?, isWaterSpray: boolean?)
 		local p = smokePool[smokeCursor]
 		smokeCursor = (smokeCursor % #smokePool) + 1
 		p.Active = true
 		p.X = screenX + (math.random() - 0.5) * 10
 		p.Y = screenY + (math.random() - 0.5) * 6
 		p.VX = -(math.max(95, speedPxSec * 0.45) + math.random() * 65)
-		p.VY = -(24 + math.random() * 38)
-		p.Size = if isGarage then (10 + math.random() * 8) else (8 + math.random() * 8)
+		p.VY = -(if isWaterSpray then (38 + math.random() * 44) else (24 + math.random() * 38))
+		local tempScale = if tireTemp then math.clamp(0.75 + ((tireTemp - 25) / 95) * 0.65, 0.75, 1.45) else 1.0
+		p.Size = (if isGarage then (10 + math.random() * 8) else (8 + math.random() * 8)) * tempScale
 		p.Age = 0
-		p.MaxAge = 0.42 + math.random() * 0.34
+		p.MaxAge = if isWaterSpray then (0.28 + math.random() * 0.22) else (0.42 + math.random() * 0.34)
 		p.Frame.Parent = if isGarage then garageView else particleLayer
 		p.Frame.ZIndex = if isGarage then 18 else 22
 		p.Frame.Visible = true
-		if usePlayerTint and playerSmokeTint then
+		if isWaterSpray then
+			p.Frame.BackgroundColor3 = Color3.fromRGB(175, 220, 255)
+		elseif usePlayerTint and playerSmokeTint then
 			local j = math.random(-14, 14)
 			p.Frame.BackgroundColor3 = Color3.fromRGB(
 				math.clamp(math.floor(playerSmokeTint.R * 255 + j), 0, 255),
@@ -681,7 +753,8 @@ function PixelWorld2D.Create(playerGui: PlayerGui)
 				math.clamp(math.floor(playerSmokeTint.B * 255 + j), 0, 255)
 			)
 		else
-			local shadeVal = math.random(218, 248)
+			local heatDarken = if tireTemp and tireTemp > 75 then 24 else 0
+			local shadeVal = math.random(218 - heatDarken, 248 - math.floor(heatDarken * 0.5))
 			p.Frame.BackgroundColor3 = Color3.fromRGB(shadeVal, shadeVal + 2, math.min(255, shadeVal + 6))
 		end
 	end
@@ -755,8 +828,24 @@ function PixelWorld2D.Create(playerGui: PlayerGui)
 		})
 	end
 
-	local function configureWeather(wType: string)
+	local function configureWeather(wType: string, isNightOv: boolean?)
 		activeWeatherType = wType
+		nightOverrideActive = (isNightOv == true)
+		local isRain = (wType == "Rain")
+		for _, pd in ipairs(puddlePool) do
+			pd.Frame.Visible = isRain
+		end
+		if isRain then
+			weatherOverlay.BackgroundColor3 = Color3.fromRGB(20, 34, 56)
+			weatherOverlay.BackgroundTransparency = 0.84
+			weatherOverlay.Visible = true
+		elseif nightOverrideActive then
+			weatherOverlay.BackgroundColor3 = Color3.fromRGB(10, 14, 30)
+			weatherOverlay.BackgroundTransparency = 0.62
+			weatherOverlay.Visible = true
+		else
+			weatherOverlay.Visible = false
+		end
 		for _, wd in ipairs(weatherDrops) do
 			wd.X = math.random()
 			wd.Y = math.random()
@@ -1368,7 +1457,8 @@ function PixelWorld2D.Create(playerGui: PlayerGui)
 		end
 
 		buildWorldLandmarks(track)
-		configureWeather(track.Weather or "Clear")
+		clearSkidMarks()
+		configureWeather(track.Weather or "Clear", track.IsNightOverride == true)
 	end
 
 	-----------------------------------------------------------------
@@ -1376,10 +1466,14 @@ function PixelWorld2D.Create(playerGui: PlayerGui)
 	-----------------------------------------------------------------
 	local api = {}
 
-	function api.LoadTrack(trackId: string): any
-		local track = GameConfig.GetTrackById(trackId)
+	function api.LoadTrack(trackId: string, weatherOverride: string?): any
+		local track = GameConfig.ResolveTrackWithWeather(GameConfig.GetTrackById(trackId), weatherOverride)
 		loadBiomeVisuals(track)
 		return track
+	end
+
+	function api.ClearSkidMarks()
+		clearSkidMarks()
 	end
 
 	function api.GetCurrentTrackId(): string
@@ -1387,6 +1481,9 @@ function PixelWorld2D.Create(playerGui: PlayerGui)
 	end
 
 	function api.IsNightBiome(): boolean
+		if nightOverrideActive or currentTrack.IsNightOverride == true then
+			return true
+		end
 		local skySpec = BIOME_SKIES[currentTrack.Biome or "Alpine"]
 		return skySpec ~= nil and skySpec.Night == true
 	end
@@ -1505,6 +1602,26 @@ function PixelWorld2D.Create(playerGui: PlayerGui)
 		spr.Root.ZIndex = 10
 		aiSprite = spr
 		return spr
+	end
+
+	-- Applies or clears translucent cyan ghost styling on the opponent lane car ("Race Against Ghost")
+	function api.SetAICarGhostMode(isGhost: boolean)
+		if not aiSprite or not aiSprite.Root then
+			return
+		end
+		for _, desc in ipairs(aiSprite.Root:GetDescendants()) do
+			if desc:IsA("Frame") and desc.BackgroundTransparency < 0.95 then
+				if isGhost then
+					desc.BackgroundTransparency = math.max(desc.BackgroundTransparency, 0.48)
+					local c = desc.BackgroundColor3
+					desc.BackgroundColor3 = Color3.new(
+						c.R * 0.55 + 0.15,
+						c.G * 0.72 + 0.24,
+						math.min(1, c.B * 0.75 + 0.35)
+					)
+				end
+			end
+		end
 	end
 
 	function api.SetTreeState(amberCount: number, isGreen: boolean, isRed: boolean)
@@ -1793,38 +1910,90 @@ function PixelWorld2D.Create(playerGui: PlayerGui)
 		if playerSprite then
 			local pScreenX = worldToScreenX(state.PlayerDistFt)
 			local padY = math.floor(carH * (4 / 34))
+			-- Subtle engine RPM vibration near redline (>85%) or heavy wheelspin
+			local rpmRatio = state.PlayerRPMRatio or 0
+			local vibY = if rpmRatio > 0.85 or state.PlayerWheelspin > 0.25 then ((math.random() - 0.5) * 1.6) else 0
 			playerSprite.Root.Visible = true
 			playerSprite.Root.Size = UDim2.fromOffset(math.floor(carW), carH)
 			playerSprite.Root.Position = UDim2.fromOffset(math.floor(pScreenX), playerGroundY + padY)
-			playerSprite:SetPose(state.PlayerPitchDeg, state.PlayerWheelAngle, 0)
-			playerSprite:SetEffects(state.PlayerWheelspin, state.PlayerBackfire, state.PlayerNosActive, state.PlayerBraking, night)
+			playerSprite:SetPose(state.PlayerPitchDeg, state.PlayerWheelAngle, vibY)
+			playerSprite:SetEffects(
+				state.PlayerWheelspin,
+				state.PlayerBackfire,
+				state.PlayerNosActive,
+				state.PlayerBraking,
+				night,
+				state.PlayerBoostRatio,
+				state.PlayerShiftFlash
+			)
 
-			-- Spawn Player Tire Smoke & Exhaust/NOS Sparks!
+			-- Drop pooled Skid Marks (capped at 80 segments!) + Wet Puddle reflection scroll
+			if state.PlayerWheelspin > 0.14 and math.abs(state.PlayerDistFt - lastPlayerSkidX) >= 1.6 then
+				lastPlayerSkidX = state.PlayerDistFt
+				dropSkidMark(state.PlayerDistFt - 3.6, 0.76, if state.PlayerSpeedFtSec > 15 then 4.2 else 2.6)
+			end
+			if aiSprite and aiSprite.Root.Visible and state.AIWheelspin > 0.14 and math.abs(state.AIDistFt - lastAISkidX) >= 1.8 then
+				lastAISkidX = state.AIDistFt
+				dropSkidMark(state.AIDistFt - 3.4, 0.28, 3.6)
+			end
+			for _, sm in ipairs(skidPool) do
+				if sm.Active then
+					local sx = worldToScreenX(sm.WorldX)
+					local sw = math.max(10, math.floor(sm.LengthFt * pxPerFt))
+					if sx < -sw - 40 or sx > vp.X + 60 then
+						sm.Frame.Visible = false
+					else
+						sm.Frame.Visible = true
+						sm.Frame.Position = UDim2.new(0, math.floor(sx), sm.LaneYFrac, 0)
+						sm.Frame.Size = UDim2.fromOffset(sw, 4)
+					end
+				end
+			end
+			if activeWeatherType == "Rain" then
+				local pScroll = (state.CamWorldX * 0.0085) % 1.0
+				for _, pd in ipairs(puddlePool) do
+					local xFrac = ((pd.BaseX - pScroll) % 1.2) - 0.1
+					pd.Frame.Position = UDim2.fromScale(xFrac, pd.YFrac)
+				end
+			end
+
+			-- Spawn Player Tire Smoke, Rain Spray, Turbo Purge Puff & Exhaust/NOS Sparks!
 			smokeSpawnAccum += dt
 			local pLeft = pScreenX - carW * 0.5
 			local pTop = (playerGroundY + padY) - carH
 			local pSpeedPx = state.PlayerSpeedFtSec * pxPerFt
+			local isRainNow = (activeWeatherType == "Rain")
+
+			if state.PlayerShiftFlash and (state.PlayerBoostRatio or 0) > 0.3 then
+				-- Crisp Turbo BOV Boost Purge Puff near the front intercooler/hood!
+				spawnSmoke(pLeft + carW * 0.78, pTop + carH * 0.52, pSpeedPx * 0.5, false, false, 30, true)
+			end
 
 			if smokeSpawnAccum >= 0.038 then
 				local spawned = false
-				if state.PlayerWheelspin > 0.14 then
+				if state.PlayerWheelspin > 0.14 or (isRainNow and state.PlayerSpeedFtSec > 55) then
 					spawnSmoke(
 						pLeft + carW * playerSprite.RearTireAnchorX,
 						pTop + carH * playerSprite.RearTireAnchorY,
 						pSpeedPx,
 						false,
-						true
+						not isRainNow,
+						state.PlayerTireTemp,
+						isRainNow and state.PlayerWheelspin <= 0.30
 					)
 					spawned = true
 				end
-				if aiSprite and aiSprite.Root.Visible and state.AIWheelspin > 0.14 then
+				if aiSprite and aiSprite.Root.Visible and (state.AIWheelspin > 0.14 or (isRainNow and state.AISpeedFtSec > 55)) then
 					local aiLeft = worldToScreenX(state.AIDistFt) - aiCarW * 0.5
 					local aiTop = (aiGroundY + math.floor(aiCarH * (4 / 34))) - aiCarH
 					spawnSmoke(
 						aiLeft + aiCarW * aiSprite.RearTireAnchorX,
 						aiTop + aiCarH * aiSprite.RearTireAnchorY,
 						state.AISpeedFtSec * pxPerFt,
-						false
+						false,
+						false,
+						50,
+						isRainNow
 					)
 					spawned = true
 				end

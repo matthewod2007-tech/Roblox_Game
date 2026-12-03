@@ -32,6 +32,7 @@ local TopBarUI = require(script.Parent:WaitForChild("TopBarUI"))
 local DialogueUI = require(script.Parent:WaitForChild("DialogueUI"))
 local LiveOpsUI = require(script.Parent:WaitForChild("LiveOpsUI"))
 local PvPUI = require(script.Parent:WaitForChild("PvPUI"))
+local DevProfilerUI = require(script.Parent:WaitForChild("DevProfilerUI"))
 local SoundController = require(script.Parent:WaitForChild("SoundController"))
 
 ---------------------------------------------------------------------
@@ -80,12 +81,15 @@ local SelectCar = Remotes:WaitForChild("SelectCar") :: RemoteFunction
 local SellCar = Remotes:WaitForChild("SellCar") :: RemoteFunction
 local UpdateCosmetics = Remotes:WaitForChild("UpdateCosmetics") :: RemoteFunction
 local UpdateTuning = Remotes:WaitForChild("UpdateTuning") :: RemoteFunction
+local UpdateSettings = Remotes:WaitForChild("UpdateSettings") :: RemoteFunction
 local SubmitRaceResult = Remotes:WaitForChild("SubmitRaceResult") :: RemoteFunction
 local StartTournament = Remotes:WaitForChild("StartTournament") :: RemoteFunction
 local GetTournamentState = Remotes:WaitForChild("GetTournamentState") :: RemoteFunction
 local AbandonTournament = Remotes:WaitForChild("AbandonTournament") :: RemoteFunction
+local GetTournamentReplays = Remotes:WaitForChild("GetTournamentReplays") :: RemoteFunction
 local StartStoryEvent = Remotes:WaitForChild("StartStoryEvent") :: RemoteFunction
 local GetStorySeriesState = Remotes:WaitForChild("GetStorySeriesState") :: RemoteFunction
+local SubmitStoryChoice = Remotes:WaitForChild("SubmitStoryChoice") :: RemoteFunction
 local GetLiveOpsState = Remotes:WaitForChild("GetLiveOpsState") :: RemoteFunction
 local ClaimOnboarding = Remotes:WaitForChild("ClaimOnboarding") :: RemoteFunction
 local ClaimDailyStreak = Remotes:WaitForChild("ClaimDailyStreak") :: RemoteFunction
@@ -106,6 +110,14 @@ local PvPRespondChallenge = Remotes:WaitForChild("PvPRespondChallenge") :: Remot
 local PvPCancelChallenge = Remotes:WaitForChild("PvPCancelChallenge") :: RemoteFunction
 local PvPJoinFriendServer = Remotes:WaitForChild("PvPJoinFriendServer") :: RemoteFunction
 local PvPStartPracticeMatch = Remotes:WaitForChild("PvPStartPracticeMatch") :: RemoteFunction
+local PvPRequestRematch = Remotes:WaitForChild("PvPRequestRematch") :: RemoteFunction
+local SubmitGhostReplay = Remotes:WaitForChild("SubmitGhostReplay") :: RemoteFunction
+local GetTopGhosts = Remotes:WaitForChild("GetTopGhosts") :: RemoteFunction
+local GetGhostPayload = Remotes:WaitForChild("GetGhostPayload") :: RemoteFunction
+local PvPGetActiveMatches = Remotes:WaitForChild("PvPGetActiveMatches") :: RemoteFunction
+local PvPJoinSpectate = Remotes:WaitForChild("PvPJoinSpectate") :: RemoteFunction
+local PvPLeaveSpectate = Remotes:WaitForChild("PvPLeaveSpectate") :: RemoteFunction
+local PvPTourneyAction = Remotes:WaitForChild("PvPTourneyAction") :: RemoteFunction
 local PvPClientAction = Remotes:WaitForChild("PvPClientAction") :: RemoteEvent
 local PvPStateEvent = Remotes:WaitForChild("PvPStateEvent") :: RemoteEvent
 local PvPTelemetry = Remotes:WaitForChild("PvPTelemetry") :: RemoteEvent
@@ -122,7 +134,7 @@ type AppScreen = "MAIN_MENU" | "PLAY_MENU" | "STORY" | "RACEHUB" | "PVP" | "GARA
 
 local screen: AppScreen = "MAIN_MENU"
 local raceLaunchScreen: AppScreen = "RACEHUB"
-local mode: "MENU" | "GARAGE" | "SHOP" | "DYNO" | "BURNOUT" | "STAGING" | "RACING" | "FINISHED" = "MENU"
+local mode: "MENU" | "GARAGE" | "SHOP" | "DYNO" | "BURNOUT" | "STAGING" | "RACING" | "FINISHED" | "REPLAY" | "SPECTATE" = "MENU"
 local profile: any = GameConfig.CreateDefaultProfile()
 local stats = CarPhysics.ComputeStats(profile)
 local activeTrack: any = GameConfig.GetTrackById("alpine_highway")
@@ -154,7 +166,8 @@ local camShake = 0.0
 
 -- Race runtime state
 local raceSession = {
-	RaceMode = "STANDARD" :: "STANDARD" | "QUICK_RACE" | "TOURNAMENT" | "STORY" | "TEST_DRIVE" | "PVP",
+	RaceMode = "STANDARD" :: "STANDARD" | "QUICK_RACE" | "TOURNAMENT" | "STORY" | "TEST_DRIVE" | "PVP" | "GHOST",
+	GhostData = nil :: any,
 	TestDriveCarId = nil :: string?,
 	StoryEvent = nil :: any,
 	StorySeries = nil :: any,
@@ -185,9 +198,42 @@ local raceSession = {
 	AINosActive = false,
 	AIWheelspin = 0,
 	BackfireTimer = 0,
+	ShiftFlashTimer = 0,
+	WeatherOverride = "Default" :: string?,
 	PitchDeg = 0,
 	LastTreeStage = 0,
+	ReplaySamples = {} :: { any },
+	LastReplaySampleT = -1,
 	Sim = CarPhysics.CreateSimState(stats),
+}
+
+local savedTournamentReplays: { any } = {}
+local replayState = {
+	Active = false,
+	Replay = nil :: any,
+	Time = 0,
+	Duration = 10,
+	TargetDistFt = 1320,
+	PlayerWheelAngle = 0,
+	AIWheelAngle = 0,
+	Gui = nil :: ScreenGui?,
+	TitleLbl = nil :: TextLabel?,
+	MetaLbl = nil :: TextLabel?,
+}
+
+local spectateState = {
+	Active = false,
+	MatchId = "",
+	TargetDistFt = 1320,
+	Focus = "LEADER" :: "LEADER" | "A" | "B",
+	TreeStartTime = 0,
+	GreenTime = 0,
+	A = { Dist = -17, TargetDist = -17, Speed = 0, Pitch = 0, Spin = 0, Nos = false, Backfire = false, Braking = false, Wheel = 0, Name = "Lane A", LastAt = 0 },
+	B = { Dist = -17, TargetDist = -17, Speed = 0, Pitch = 0, Spin = 0, Nos = false, Backfire = false, Braking = false, Wheel = 0, Name = "Lane B", LastAt = 0 },
+	Gui = nil :: ScreenGui?,
+	TitleLbl = nil :: TextLabel?,
+	MetaLbl = nil :: TextLabel?,
+	FocusBtn = nil :: TextButton?,
 }
 
 -- Dyno runtime state
@@ -202,6 +248,7 @@ local topBarUi: any = nil
 local dialogueUi: any = nil
 local liveOpsUi: any = nil
 local pvpUi: any = nil
+local devProfilerUi: any = nil
 
 -- Active Online PvP Match Runtime State
 local pvpMatch = {
@@ -308,6 +355,12 @@ end
 -- SCREEN & MODE TRANSITIONS
 ---------------------------------------------------------------------
 local function syncProfileToUI()
+	if profile and profile.Settings then
+		InputResponsive.ApplySettings(profile.Settings)
+	end
+	if devProfilerUi and profile then
+		devProfilerUi.SetAuthorized(profile.IsAdmin == true)
+	end
 	if garageUi then
 		garageUi.UpdateProfile(profile)
 	end
@@ -483,12 +536,9 @@ local function stageFromBurnout()
 	end
 end
 
-local function loadTrackBiome(trackId: string)
-	if world2D.GetCurrentTrackId() ~= trackId then
-		activeTrack = world2D.LoadTrack(trackId)
-	else
-		activeTrack = GameConfig.GetTrackById(trackId)
-	end
+local function loadTrackBiome(trackId: string, weatherOverride: string?)
+	local ov = weatherOverride or "Default"
+	activeTrack = world2D.LoadTrack(trackId, ov)
 end
 
 local function buildStoryObjectiveText(ev: any, series: any?): string?
@@ -510,12 +560,15 @@ local function startRaceWithOpponent(
 	trackId: string,
 	distanceName: string,
 	isAuto: boolean,
-	raceMode: ("STANDARD" | "QUICK_RACE" | "TOURNAMENT" | "STORY" | "TEST_DRIVE"),
+	raceMode: ("STANDARD" | "QUICK_RACE" | "TOURNAMENT" | "STORY" | "TEST_DRIVE" | "GHOST"),
 	storyEvent: any?,
 	storySeries: any?,
-	testDriveCarId: string?
+	testDriveCarId: string?,
+	weatherOverride: string?,
+	ghostData: any?
 )
-	loadTrackBiome(trackId)
+	local effWeather = if (raceMode == "STANDARD" or raceMode == "QUICK_RACE") then (weatherOverride or "Default") else "Default"
+	loadTrackBiome(trackId, effWeather)
 	local validDist = if GameConfig.TrackSupportsDistance(activeTrack.Id, distanceName)
 		then distanceName
 		else GameConfig.GetTrackDefaultDistance(activeTrack.Id)
@@ -530,6 +583,7 @@ local function startRaceWithOpponent(
 	local aiPlan = CarPhysics.CreateAIRacePlan(opp, validDist, activeTrack)
 
 	raceSession.RaceMode = raceMode
+	raceSession.GhostData = ghostData
 	raceSession.TestDriveCarId = testDriveCarId
 	raceSession.StoryEvent = storyEvent
 	raceSession.StorySeries = storySeries
@@ -559,9 +613,13 @@ local function startRaceWithOpponent(
 	raceSession.AINosActive = false
 	raceSession.AIWheelspin = 0
 	raceSession.BackfireTimer = 0
+	raceSession.ShiftFlashTimer = 0
+	raceSession.WeatherOverride = effWeather
 	raceSession.PitchDeg = 0
 	raceSession.LastTreeStage = 0
-	raceSession.OpponentET = aiPlan.FinishET
+	raceSession.ReplaySamples = {}
+	raceSession.LastReplaySampleT = -1
+	raceSession.OpponentET = if ghostData and tonumber(ghostData.ET) then tonumber(ghostData.ET) else aiPlan.FinishET
 	raceSession.Sim = CarPhysics.CreateSimState(stats)
 
 	mode = "BURNOUT"
@@ -603,10 +661,12 @@ local function startRaceWithOpponent(
 		local tdCar = GameConfig.GetCarById(testDriveCarId)
 		headerTag = "TEST DRIVE • " .. string.upper(tdCar.Name)
 	elseif raceMode == "TOURNAMENT" and activeTournament then
-		local rNames = { "QF", "SF", "FINALS" }
-		headerTag = (rNames[activeTournament.CurrentRound] or "CUP") .. " • " .. headerTag
+		local stageLbl = activeTournament.ActiveStageLabel or "CUP"
+		headerTag = stageLbl .. " • " .. headerTag
 	elseif raceMode == "QUICK_RACE" then
 		headerTag = "MATCH • " .. headerTag
+	elseif raceMode == "GHOST" and ghostData then
+		headerTag = "VS GHOST (" .. string.format("%.2fs", tonumber(ghostData.ET) or 0) .. ") • " .. headerTag
 	elseif raceMode == "STORY" and storyEvent then
 		headerTag = "STORY • " .. headerTag
 	end
@@ -637,19 +697,211 @@ local function startRaceWithOpponent(
 		playerSprite:SetPose(0, 0, 0)
 	end
 	spawnAICar(opp)
+	if raceMode == "GHOST" then
+		if ghostData and type(ghostData.Visual) == "table" then
+			aiSprite = world2D.SetAICar(ghostData.Visual)
+		end
+		world2D.SetAICarGhostMode(true)
+	end
 
 	camWorldX = BURNOUT_X
 end
 
-local function startRace(opponentId: string, trackId: string, distanceName: string, isAuto: boolean)
-	local opp = GameConfig.GetOpponentById(opponentId)
-	startRaceWithOpponent(opp, trackId, distanceName, isAuto, "STANDARD")
+local function leaveSpectateAndReturn()
+	if not spectateState.Active then
+		return
+	end
+	spectateState.Active = false
+	spectateState.MatchId = ""
+	if spectateState.Gui then
+		spectateState.Gui.Enabled = false
+	end
+	task.spawn(function()
+		pcall(function()
+			PvPLeaveSpectate:InvokeServer()
+		end)
+	end)
+	SoundController.UpdatePlayerEngine(900, 900, 7000, 0, "GARAGE", false, 0, false, 0.016)
+	SoundController.UpdateAIEngine(false, 0, 999, 0.016)
+	mode = "MENU"
+	rebuildPlayerCar(nil)
+	world2D.SetMode("MENU")
+	if topBarUi then
+		topBarUi.SetVisible(true)
+	end
+	if pvpUi then
+		pvpUi.SetVisible(true, "SPECTATE")
+	end
 end
 
-local function startQuickRace(trackId: string, distanceName: string, isAuto: boolean)
+local function ensureSpectateOverlay()
+	if spectateState.Gui then
+		return
+	end
+	local sGui = Instance.new("ScreenGui")
+	sGui.Name = "LiveSpectateOverlay"
+	sGui.ResetOnSpawn = false
+	sGui.DisplayOrder = 23
+	sGui.Enabled = false
+	sGui.Parent = playerGui
+
+	local bar = Instance.new("Frame")
+	bar.AnchorPoint = Vector2.new(0.5, 0)
+	bar.Size = UDim2.new(0, 560, 0, 62)
+	bar.Position = UDim2.new(0.5, 0, 0, 12)
+	bar.BackgroundColor3 = Color3.fromRGB(14, 18, 30)
+	bar.BackgroundTransparency = 0.08
+	bar.Parent = sGui
+	local st = Instance.new("UIStroke")
+	st.Color = Color3.fromRGB(92, 188, 255)
+	st.Thickness = 2
+	st.Parent = bar
+
+	local title = Instance.new("TextLabel")
+	title.Size = UDim2.new(1, -240, 0, 24)
+	title.Position = UDim2.fromOffset(12, 6)
+	title.BackgroundTransparency = 1
+	title.Font = Enum.Font.GothamBlack
+	title.TextXAlignment = Enum.TextXAlignment.Left
+	title.TextTruncate = Enum.TextTruncate.AtEnd
+	title.TextColor3 = Color3.fromRGB(125, 225, 255)
+	title.TextSize = 14
+	title.Parent = bar
+
+	local meta = Instance.new("TextLabel")
+	meta.Size = UDim2.new(1, -240, 0, 22)
+	meta.Position = UDim2.fromOffset(12, 32)
+	meta.BackgroundTransparency = 1
+	meta.Font = Enum.Font.Code
+	meta.TextXAlignment = Enum.TextXAlignment.Left
+	meta.TextTruncate = Enum.TextTruncate.AtEnd
+	meta.TextColor3 = Color3.fromRGB(220, 232, 250)
+	meta.TextSize = 11
+	meta.Parent = bar
+
+	local focusBtn = Instance.new("TextButton")
+	focusBtn.AnchorPoint = Vector2.new(1, 0.5)
+	focusBtn.Size = UDim2.fromOffset(108, 44)
+	focusBtn.Position = UDim2.new(1, -124, 0.5, 0)
+	focusBtn.BackgroundColor3 = Color3.fromRGB(42, 68, 118)
+	focusBtn.Font = Enum.Font.GothamBlack
+	focusBtn.Text = "CAM: LEADER"
+	focusBtn.TextColor3 = Color3.fromRGB(255, 230, 110)
+	focusBtn.TextSize = 11
+	focusBtn.Parent = bar
+	focusBtn.Activated:Connect(function()
+		if spectateState.Focus == "LEADER" then
+			spectateState.Focus = "A"
+		elseif spectateState.Focus == "A" then
+			spectateState.Focus = "B"
+		else
+			spectateState.Focus = "LEADER"
+		end
+		focusBtn.Text = "CAM: " .. spectateState.Focus
+	end)
+
+	local leaveBtn = Instance.new("TextButton")
+	leaveBtn.AnchorPoint = Vector2.new(1, 0.5)
+	leaveBtn.Size = UDim2.fromOffset(108, 44)
+	leaveBtn.Position = UDim2.new(1, -8, 0.5, 0)
+	leaveBtn.BackgroundColor3 = Color3.fromRGB(190, 54, 64)
+	leaveBtn.Font = Enum.Font.GothamBlack
+	leaveBtn.Text = "LEAVE"
+	leaveBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	leaveBtn.TextSize = 12
+	leaveBtn.Parent = bar
+	leaveBtn.Activated:Connect(leaveSpectateAndReturn)
+
+	spectateState.Gui = sGui
+	spectateState.TitleLbl = title
+	spectateState.MetaLbl = meta
+	spectateState.FocusBtn = focusBtn
+end
+
+local function enterSpectateMode(matchData: any)
+	if type(matchData) ~= "table" then
+		return
+	end
+	ensureSpectateOverlay()
+	loadTrackBiome(tostring(matchData.TrackId or "pro_dragway"), "Default")
+
+	spectateState.Active = true
+	spectateState.MatchId = tostring(matchData.MatchId or "")
+	spectateState.TargetDistFt = tonumber(matchData.TargetDistFt) or 1320
+	spectateState.Focus = "LEADER"
+	spectateState.TreeStartTime = tonumber(matchData.TreeStartTime) or 0
+	spectateState.GreenTime = tonumber(matchData.GreenTime) or 0
+	local nowClk = os.clock()
+	spectateState.A = { Dist = 0, TargetDist = 0, Speed = 0, Pitch = 0, Spin = 0, Nos = false, Backfire = false, Braking = false, Wheel = 0, Name = tostring(matchData.SlotA and matchData.SlotA.DisplayName or "Lane A"), LastAt = nowClk }
+	spectateState.B = { Dist = 0, TargetDist = 0, Speed = 0, Pitch = 0, Spin = 0, Nos = false, Backfire = false, Braking = false, Wheel = 0, Name = tostring(matchData.SlotB and matchData.SlotB.DisplayName or "Lane B"), LastAt = nowClk }
+
+	mode = "SPECTATE"
+	world2D.StopMenuAttract()
+	mainMenuUi.SetView("HIDDEN")
+	garageUi.SetVisible(false)
+	raceHud.SetVisible(false)
+	if topBarUi then topBarUi.SetVisible(false) end
+	if pvpUi then pvpUi.SetVisible(false) end
+	if liveOpsUi then
+		liveOpsUi.SetHudVisible(false)
+		liveOpsUi.CloseModal()
+	end
+
+	world2D.SetMode("RACE")
+	world2D.SetTreeState(0, false, false)
+	if matchData.SlotA and type(matchData.SlotA.Visual) == "table" then
+		playerSprite = world2D.SetPlayerCar(matchData.SlotA.Visual)
+	end
+	if matchData.SlotB and type(matchData.SlotB.Visual) == "table" then
+		aiSprite = world2D.SetAICar(matchData.SlotB.Visual)
+	end
+	if spectateState.TitleLbl then
+		spectateState.TitleLbl.Text = string.format("LIVE SPECTATE • %s vs %s", spectateState.A.Name, spectateState.B.Name)
+	end
+	if spectateState.MetaLbl then
+		spectateState.MetaLbl.Text = string.format("%s • %s", tostring(matchData.DistanceName or "1/4 Mile"), tostring(matchData.Phase or "LIVE"))
+	end
+	if spectateState.FocusBtn then
+		spectateState.FocusBtn.Text = "CAM: LEADER"
+	end
+	if spectateState.Gui then
+		spectateState.Gui.Enabled = true
+	end
+	camWorldX = 0
+end
+
+local function startGhostRace(ghostId: string, isAuto: boolean)
+	task.spawn(function()
+		local ok, res = pcall(function()
+			return GetGhostPayload:InvokeServer(ghostId)
+		end)
+		if not ok or not res or not res.Success or not res.Ghost then
+			garageUi.ShowToast((res and res.Message) or "Ghost data unavailable.", true)
+			return
+		end
+		local g = res.Ghost
+		local ghostOpp = {
+			Id = "rookie",
+			Name = "[GHOST] " .. tostring(g.DisplayName or "Racer"),
+			CarId = tostring(g.CarId or "civic_eg"),
+			Rating = tonumber(g.Rating) or 150,
+			TargetQuarterET = tonumber(g.ET) or 12.0,
+			Reward = 1500,
+			Color = { 85, 220, 255 },
+		}
+		startRaceWithOpponent(ghostOpp, tostring(g.TrackId or "alpine_highway"), tostring(g.DistanceName or "1/4 Mile"), isAuto, "GHOST", nil, nil, nil, "Default", g)
+	end)
+end
+
+local function startRace(opponentId: string, trackId: string, distanceName: string, isAuto: boolean, weatherOverride: string?)
+	local opp = GameConfig.GetOpponentById(opponentId)
+	startRaceWithOpponent(opp, trackId, distanceName, isAuto, "STANDARD", nil, nil, nil, weatherOverride)
+end
+
+local function startQuickRace(trackId: string, distanceName: string, isAuto: boolean, weatherOverride: string?)
 	stats = CarPhysics.ComputeStats(profile)
 	local matchedOpp = CarPhysics.GenerateQuickRaceOpponent(stats)
-	startRaceWithOpponent(matchedOpp, trackId, distanceName, isAuto, "QUICK_RACE")
+	startRaceWithOpponent(matchedOpp, trackId, distanceName, isAuto, "QUICK_RACE", nil, nil, nil, weatherOverride)
 end
 
 local function startStoryEvent(eventId: string, isAuto: boolean, skipPreDialogue: boolean?)
@@ -680,8 +932,7 @@ local function startStoryEvent(eventId: string, isAuto: boolean, skipPreDialogue
 		local opp = GameConfig.GetOpponentById(ev.OpponentId)
 
 		local shouldShowPre = (not skipPreDialogue)
-			and ev.PreDialogue
-			and #ev.PreDialogue > 0
+			and ((ev.PreDialogue and #ev.PreDialogue > 0) or res.PendingChoice ~= nil)
 			and (not res.Series or (res.Series.GameNum or 1) <= 1)
 
 		if shouldShowPre then
@@ -692,11 +943,184 @@ local function startStoryEvent(eventId: string, isAuto: boolean, skipPreDialogue
 			end
 			dialogueUi.Show(ev.PreDialogue, ev.Name, function()
 				startRaceWithOpponent(opp, ev.TrackId, ev.DistanceName, isAuto, "STORY", ev, res.Series)
-			end)
+			end, {
+				AllowSkip = res.AlreadySeenCutscene == true,
+				AlreadySeen = res.AlreadySeenCutscene == true,
+				Choice = res.PendingChoice,
+				OnSelectChoice = function(choiceId: string, optionId: string, done: (string?) -> ())
+					task.spawn(function()
+						local cOk, cRes = pcall(function()
+							return SubmitStoryChoice:InvokeServer(choiceId, optionId)
+						end)
+						if cOk and cRes and cRes.Success then
+							if cRes.Profile then
+								profile = cRes.Profile
+								syncProfileToUI()
+							end
+							if cRes.UnlockedCollectible then
+								SoundController.PlayCashRegister()
+							end
+							done(cRes.FollowUpLine)
+						else
+							done(nil)
+						end
+					end)
+				end,
+			})
 		else
 			startRaceWithOpponent(opp, ev.TrackId, ev.DistanceName, isAuto, "STORY", ev, res.Series)
 		end
 	end)
+end
+
+local function stopReplayAndReturn()
+	if not replayState.Active then
+		return
+	end
+	replayState.Active = false
+	replayState.Replay = nil
+	if replayState.Gui then
+		replayState.Gui.Enabled = false
+	end
+	SoundController.UpdatePlayerEngine(900, 900, 7000, 0, "GARAGE", false, 0, false, 0.016)
+	SoundController.UpdateAIEngine(false, 0, 999, 0.016)
+	mode = "GARAGE"
+	rebuildPlayerCar(nil)
+	world2D.SetMode("GARAGE")
+	if topBarUi then
+		topBarUi.SetVisible(true)
+	end
+	garageUi.SetVisible(true)
+	garageUi.OpenTab("RACE")
+end
+
+local function ensureReplayOverlay()
+	if replayState.Gui then
+		return
+	end
+	local rGui = Instance.new("ScreenGui")
+	rGui.Name = "FinalsReplayOverlay"
+	rGui.ResetOnSpawn = false
+	rGui.DisplayOrder = 22
+	rGui.Enabled = false
+	rGui.Parent = playerGui
+
+	local bar = Instance.new("Frame")
+	bar.AnchorPoint = Vector2.new(0.5, 0)
+	bar.Size = UDim2.new(0, 520, 0, 56)
+	bar.Position = UDim2.new(0.5, 0, 0, 12)
+	bar.BackgroundColor3 = Color3.fromRGB(14, 18, 28)
+	bar.BackgroundTransparency = 0.08
+	bar.Parent = rGui
+	local st = Instance.new("UIStroke")
+	st.Color = Color3.fromRGB(245, 195, 55)
+	st.Thickness = 2
+	st.Parent = bar
+
+	local title = Instance.new("TextLabel")
+	title.Size = UDim2.new(1, -130, 0, 24)
+	title.Position = UDim2.new(0, 12, 0, 6)
+	title.BackgroundTransparency = 1
+	title.Font = Enum.Font.GothamBlack
+	title.TextXAlignment = Enum.TextXAlignment.Left
+	title.TextTruncate = Enum.TextTruncate.AtEnd
+	title.TextColor3 = Color3.fromRGB(255, 224, 85)
+	title.TextSize = 14
+	title.Parent = bar
+
+	local meta = Instance.new("TextLabel")
+	meta.Size = UDim2.new(1, -130, 0, 20)
+	meta.Position = UDim2.new(0, 12, 0, 30)
+	meta.BackgroundTransparency = 1
+	meta.Font = Enum.Font.Code
+	meta.TextXAlignment = Enum.TextXAlignment.Left
+	meta.TextTruncate = Enum.TextTruncate.AtEnd
+	meta.TextColor3 = Color3.fromRGB(165, 215, 255)
+	meta.TextSize = 11
+	meta.Parent = bar
+
+	local exitBtn = Instance.new("TextButton")
+	exitBtn.AnchorPoint = Vector2.new(1, 0.5)
+	exitBtn.Size = UDim2.new(0, 110, 0, 44)
+	exitBtn.Position = UDim2.new(1, -8, 0.5, 0)
+	exitBtn.BackgroundColor3 = Color3.fromRGB(195, 55, 65)
+	exitBtn.Font = Enum.Font.GothamBlack
+	exitBtn.Text = "EXIT REPLAY"
+	exitBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	exitBtn.TextSize = 12
+	exitBtn.Parent = bar
+	exitBtn.Activated:Connect(stopReplayAndReturn)
+
+	replayState.Gui = rGui
+	replayState.TitleLbl = title
+	replayState.MetaLbl = meta
+end
+
+local function playTournamentReplay(replay: any)
+	if type(replay) ~= "table" or type(replay.Samples) ~= "table" or #replay.Samples < 2 then
+		garageUi.ShowToast("Replay data unavailable.", true)
+		return
+	end
+	ensureReplayOverlay()
+	local trkId = tostring(replay.TrackId or "pro_dragway")
+	loadTrackBiome(trkId)
+	local distName = tostring(replay.DistanceName or "1/4 Mile")
+	local distFt = GameConfig.TRACK.DISTANCES[distName] or 1320
+
+	replayState.Active = true
+	replayState.Replay = replay
+	replayState.Time = 0
+	replayState.TargetDistFt = distFt
+	replayState.Duration = math.max(2.0, tonumber(replay.Samples[#replay.Samples].t) or 10)
+	replayState.PlayerWheelAngle = 0
+	replayState.AIWheelAngle = 0
+
+	mode = "REPLAY"
+	world2D.StopMenuAttract()
+	mainMenuUi.SetView("HIDDEN")
+	garageUi.SetVisible(false)
+	raceHud.SetVisible(false)
+	if topBarUi then
+		topBarUi.SetVisible(false)
+	end
+	if pvpUi then
+		pvpUi.SetVisible(false)
+	end
+	if liveOpsUi then
+		liveOpsUi.SetHudVisible(false)
+		liveOpsUi.CloseModal()
+	end
+
+	world2D.SetMode("RACE")
+	world2D.SetTreeState(4, true, false)
+	rebuildPlayerCar(tostring(replay.PlayerCarId or profile.SelectedCar))
+	spawnAICar({
+		Id = "replay_opp",
+		Name = tostring(replay.OpponentName or "Rival"),
+		CarId = tostring(replay.OpponentCarId or "civic_eg"),
+		Color = { 235, 90, 85 },
+	})
+
+	if replayState.TitleLbl then
+		replayState.TitleLbl.Text = string.format(
+			"REPLAY • %s (%s)",
+			string.upper(tostring(replay.TournamentName or "FINALS")),
+			if replay.Won then "WIN" else "LOSS"
+		)
+	end
+	if replayState.MetaLbl then
+		replayState.MetaLbl.Text = string.format(
+			"YOU %.3fs vs %s %.3fs • %s",
+			tonumber(replay.PlayerET) or 0,
+			tostring(replay.OpponentName or "Rival"),
+			tonumber(replay.OpponentET) or 0,
+			distName
+		)
+	end
+	if replayState.Gui then
+		replayState.Gui.Enabled = true
+	end
+	camWorldX = 0
 end
 
 local function startTournamentHeat(isAuto: boolean)
@@ -704,22 +1128,24 @@ local function startTournamentHeat(isAuto: boolean)
 		garageUi.ShowToast("No active tournament heat!", true)
 		return
 	end
-	local roundList = activeTournament.Rounds[activeTournament.CurrentRound]
-	if not roundList then
-		return
-	end
-	local playerHeat: any = nil
-	for _, h in ipairs(roundList) do
-		if h.IsPlayerHeat then
-			playerHeat = h
-			break
+	local oppData = activeTournament.ActivePlayerHeat and activeTournament.ActivePlayerHeat.Opponent
+	if not oppData then
+		-- Legacy fallback scan
+		local roundList = activeTournament.Rounds and activeTournament.Rounds[activeTournament.CurrentRound]
+		if roundList then
+			for _, h in ipairs(roundList) do
+				if h.IsPlayerHeat then
+					oppData = if h.A and h.A.IsPlayer then h.B else h.A
+					break
+				end
+			end
 		end
 	end
-	if not playerHeat or not playerHeat.B then
+	if not oppData then
 		garageUi.ShowToast("Bracket matchup not ready.", true)
 		return
 	end
-	local opp = GameConfig.GetOpponentById(tostring(playerHeat.B.OpponentId or "rookie"))
+	local opp = GameConfig.GetOpponentById(tostring(oppData.OpponentId or "rookie"))
 	startRaceWithOpponent(opp, activeTournament.TrackId, activeTournament.DistanceName, isAuto, "TOURNAMENT")
 end
 
@@ -798,6 +1224,8 @@ local function startPvPMatch(payload: any)
 	raceSession.AINosActive = false
 	raceSession.AIWheelspin = 0
 	raceSession.BackfireTimer = 0
+	raceSession.ShiftFlashTimer = 0
+	raceSession.WeatherOverride = effWeather
 	raceSession.PitchDeg = 0
 	raceSession.LastTreeStage = 0
 	raceSession.OpponentET = if payload.BotPlan then payload.BotPlan.FinishET else 99.999
@@ -883,6 +1311,14 @@ local function startPvPMatch(payload: any)
 end
 
 local function finishRace(falseStart: boolean)
+	if mode == "REPLAY" then
+		stopReplayAndReturn()
+		return
+	end
+	if mode == "SPECTATE" then
+		leaveSpectateAndReturn()
+		return
+	end
 	if mode == "FINISHED" then
 		return
 	end
@@ -951,10 +1387,42 @@ local function finishRace(falseStart: boolean)
 				TrapMPH = raceSession.TrapMPH,
 				PerfectShifts = raceSession.PerfectShifts,
 				FalseStart = falseStart,
+				WeatherOverride = raceSession.WeatherOverride,
+				ReplaySamples = if (raceSession.RaceMode == "TOURNAMENT" and activeTournament and activeTournament.ActiveBracketSide == "GRAND_FINALS")
+					then raceSession.ReplaySamples
+					else nil,
 			})
 		end)
 
 		if ok and res and res.Success then
+			-- Auto-submit clean solo runs to Community Ghosts (fire-and-forget; server validates via AntiCheat v2!)
+			if not falseStart and not res.AntiCheatRejected and #raceSession.ReplaySamples >= 4
+				and (raceSession.RaceMode == "STANDARD" or raceSession.RaceMode == "QUICK_RACE" or raceSession.RaceMode == "GHOST")
+			then
+				local ghostSamples = raceSession.ReplaySamples
+				local gTrack = raceSession.Track.Id
+				local gDist = raceSession.DistanceName
+				local gWeather = raceSession.WeatherOverride
+				local gET = playerET
+				local gMPH = raceSession.TrapMPH
+				local gRT = raceSession.ReactionTime
+				local g60 = raceSession.SixtyFtTime
+				task.spawn(function()
+					pcall(function()
+						SubmitGhostReplay:InvokeServer({
+							TrackId = gTrack,
+							DistanceName = gDist,
+							WeatherOverride = gWeather,
+							PlayerET = gET,
+							TrapMPH = gMPH,
+							ReactionTime = gRT,
+							SixtyFt = g60,
+							FalseStart = false,
+							Samples = ghostSamples,
+						})
+					end)
+				end)
+			end
 			profile = res.Profile
 			if res.RetentionState then
 				liveRetState = res.RetentionState
@@ -1009,6 +1477,13 @@ local function finishRace(falseStart: boolean)
 			if res.TournamentOutcome then
 				local tout = res.TournamentOutcome
 				activeTournament = tout.Tournament
+				if tout.SavedReplay then
+					table.insert(savedTournamentReplays, 1, tout.SavedReplay)
+					while #savedTournamentReplays > 3 do
+						table.remove(savedTournamentReplays)
+					end
+					garageUi.SetTournamentReplays(savedTournamentReplays)
+				end
 				garageUi.SetTournamentState(activeTournament, false)
 				tBanner = tout.StatusMessage
 				if tout.CrateReward then
@@ -1034,8 +1509,17 @@ local function finishRace(falseStart: boolean)
 				garageUi.SetStorySeriesState(activeStorySeries)
 
 				local bLines: { string } = {}
+				if sout.IsReplay and sout.EventCompleted then
+					table.insert(bLines, "REPLAY CLEAR:   25% CASH (1-TIME LOOT CLAIMED)")
+				end
 				if (sout.RepGain or 0) > 0 then
 					table.insert(bLines, string.format("REPUTATION:     +%d REP", sout.RepGain))
+				end
+				if type(sout.NewCollectibles) == "table" then
+					for _, colName in ipairs(sout.NewCollectibles) do
+						table.insert(bLines, "COLLECTIBLE:    ★ " .. string.upper(tostring(colName)))
+						SoundController.PlayCashRegister()
+					end
 				end
 				if sout.UnlockedTrackName then
 					table.insert(bLines, "TRACK UNLOCKED: " .. string.upper(sout.UnlockedTrackName))
@@ -1062,6 +1546,10 @@ local function finishRace(falseStart: boolean)
 				primaryText = "NEXT MATCH"
 			end
 
+			if res.BonusBreakdown and (res.BonusBreakdown.FarmScalePct or 100) < 100 then
+				table.insert(bonusLines, string.format("FARM TAPER:     %d%% (WEAKER RIVAL)", res.BonusBreakdown.FarmScalePct))
+			end
+
 			raceHud.ShowResults({
 				Won = res.Won,
 				FalseStart = falseStart,
@@ -1076,6 +1564,8 @@ local function finishRace(falseStart: boolean)
 				PerfectShifts = raceSession.PerfectShifts,
 				Reward = res.Reward,
 				ShiftBonus = res.ShiftBonus,
+				JumpStartFine = res.JumpStartFine,
+				AntiCheatRejected = res.AntiCheatRejected == true,
 				NewRecord = res.NewRecord,
 				TournamentBanner = tBanner,
 				CrateLabel = crateLabel,
@@ -1144,7 +1634,7 @@ local function doShiftUp()
 		camShake = 0.65
 		raceSession.BackfireTimer = 0.16
 		SoundController.PlayLaunch()
-		InputResponsive.PulseHaptic(0.65, 0.35, 0.16)
+		InputResponsive.TriggerHapticPreset("Launch")
 
 		-- Launch RPM / 2-Step Launch Control bonus!
 		local activeTuning = GameConfig.GetCarSlot(profile).Tuning
@@ -1178,22 +1668,25 @@ local function doShiftUp()
 		-- Blow-off valve drops boost briefly & pops exhaust flame
 		sim.BoostPSI *= 0.62
 		raceSession.BackfireTimer = 0.18
+		raceSession.ShiftFlashTimer = 0.14
 		SoundController.PlayShift(preShiftBoost, quality == "PERFECT")
 
 		if quality == "PERFECT" then
 			raceSession.PerfectShifts += 1
 			sim.ShiftBoostTimer = 0.45
 			camShake = 0.5
-			InputResponsive.PulseHaptic(0.25, 0.55, 0.10)
+			InputResponsive.TriggerHapticPreset("ShiftPerfect")
 			raceHud.ShowCallout("PERFECT SHIFT! +$120", Color3.fromRGB(75, 255, 135))
 		elseif quality == "GOOD" then
 			sim.ShiftBoostTimer = 0.2
 			camShake = 0.25
-			InputResponsive.PulseHaptic(0.12, 0.22, 0.06)
+			InputResponsive.TriggerHapticPreset("ShiftMiss")
 			raceHud.ShowCallout("GOOD SHIFT", Color3.fromRGB(145, 220, 255))
 		elseif quality == "OVERREV" then
+			InputResponsive.TriggerHapticPreset("Redline")
 			raceHud.ShowCallout("OVER-REV!", Color3.fromRGB(255, 90, 95))
 		else
+			InputResponsive.TriggerHapticPreset("ShiftMiss")
 			raceHud.ShowCallout("EARLY SHIFT", Color3.fromRGB(255, 200, 95))
 		end
 	end
@@ -1621,6 +2114,47 @@ pvpUi = PvPUI.Create(playerGui, {
 			liveOpsUi.OpenModal("RANKS", "PvpELO")
 		end
 	end,
+	OnRefreshSpectate = function()
+		task.spawn(function()
+			local ok, list = pcall(function()
+				return PvPGetActiveMatches:InvokeServer()
+			end)
+			if ok and type(list) == "table" and pvpUi then
+				pvpUi.SetActiveMatches(list)
+			end
+		end)
+	end,
+	OnJoinSpectate = function(matchId)
+		task.spawn(function()
+			local ok, res = pcall(function()
+				return PvPJoinSpectate:InvokeServer(matchId)
+			end)
+			if ok and res and res.Success and res.Match then
+				enterSpectateMode(res.Match)
+			elseif pvpUi then
+				pvpUi.ShowToast((res and res.Message) or "Cannot spectate match.", true)
+			end
+		end)
+	end,
+	OnTourneyAction = function(action, opts)
+		task.spawn(function()
+			local ok, res = pcall(function()
+				return PvPTourneyAction:InvokeServer(action, opts)
+			end)
+			if ok and res then
+				if res.Profile then
+					profile = res.Profile
+					syncProfileToUI()
+				end
+				if pvpUi then
+					pvpUi.SetTourneyState(res.Tourney)
+					if res.Message and action ~= "GET_STATE" then
+						pvpUi.ShowToast(res.Message, not res.Success)
+					end
+				end
+			end
+		end)
+	end,
 })
 
 PvPStateEvent.OnClientEvent:Connect(function(eventType: string, payload: any)
@@ -1718,11 +2252,20 @@ PvPStateEvent.OnClientEvent:Connect(function(eventType: string, payload: any)
 		else
 			local sign = if (payload.EloDelta or 0) >= 0 then "+" else ""
 			local capNote = if payload.EloCapped then " (HOURLY CAP)" else ""
+			local provNote = if payload.IsProvisional
+				then string.format(" [PROV %d/%d]", math.floor(payload.ProvisionalMatches or 0), math.floor(payload.ProvisionalTotal or 10))
+				else ""
 			table.insert(
 				bonusLines,
-				string.format("PVP ELO:        %d (%s%d)%s", math.floor(payload.NewELO or 1000), sign, math.floor(payload.EloDelta or 0), capNote)
+				string.format("PVP ELO:        %d (%s%d)%s%s", math.floor(payload.NewELO or 1000), sign, math.floor(payload.EloDelta or 0), capNote, provNote)
 			)
 			table.insert(bonusLines, "PVP RANK:       " .. tostring(payload.NewRankName or "RACER"))
+			if payload.OpponentClassLetter then
+				table.insert(
+					bonusLines,
+					string.format("RIVAL MATCH:    CLASS [%s]  •  RATING %d", tostring(payload.OpponentClassLetter), math.floor(payload.OpponentRating or 0))
+				)
+			end
 		end
 
 		if (payload.Wager or 0) > 0 then
@@ -1749,10 +2292,10 @@ PvPStateEvent.OnClientEvent:Connect(function(eventType: string, payload: any)
 			SoundController.PlayCashRegister()
 		end
 
-		local primaryText = if payload.Mode == "QUICK_PLAY"
-			then "PLAY AGAIN"
+		local primaryText = if payload.RematchAvailable == true
+			then "QUICK REMATCH (15s)"
 			elseif payload.Mode == "PRACTICE_BOT" then "RACE AGAIN"
-			else "REMATCH"
+			else "PLAY AGAIN"
 
 		raceHud.ShowResults({
 			Won = payload.Won == true,
@@ -1769,16 +2312,68 @@ PvPStateEvent.OnClientEvent:Connect(function(eventType: string, payload: any)
 			PerfectShifts = tonumber(payload.PerfectShifts) or 0,
 			Reward = tonumber(payload.TotalReward) or 0,
 			ShiftBonus = tonumber(payload.ShiftBonus) or 0,
+			JumpStartFine = tonumber(payload.JumpStartFine) or 0,
 			NewRecord = payload.NewRecord == true,
 			TournamentBanner = tostring(payload.WinReason or "ONLINE PVP RESULT"),
 			BonusLines = bonusLines,
 			PrimaryButtonText = primaryText,
 		})
+	elseif eventType == "REMATCH_OFFERED" then
+		if type(payload) == "table" and pvpUi then
+			local wagerStr = if (payload.Wager or 0) > 0 then string.format(" ($%d)", payload.Wager) else ""
+			pvpUi.ShowToast(
+				string.format("%s wants a QUICK REMATCH%s! Tap QUICK REMATCH (%ds).", tostring(payload.FromName or "Rival"), wagerStr, math.floor(payload.RemainingSec or 15)),
+				false
+			)
+			SoundController.PlayMenuClick(false)
+		end
+	elseif eventType == "TOURNEY_UPDATE" then
+		if type(payload) == "table" and pvpUi then
+			pvpUi.SetTourneyState(payload.Tourney)
+		end
+	elseif eventType == "SPECTATE_STAGING" then
+		if spectateState.Active and type(payload) == "table" and payload.MatchId == spectateState.MatchId then
+			spectateState.TreeStartTime = tonumber(payload.TreeStartTime) or 0
+			spectateState.GreenTime = tonumber(payload.GreenTime) or 0
+			if spectateState.MetaLbl then
+				spectateState.MetaLbl.Text = "STAGING — LIGHTS DROPPING!"
+			end
+		end
+	elseif eventType == "SPECTATE_RESULT" then
+		if spectateState.Active and type(payload) == "table" and payload.MatchId == spectateState.MatchId then
+			if spectateState.MetaLbl then
+				spectateState.MetaLbl.Text = string.format(
+					"WINNER: %s (%s) • Returning...",
+					string.upper(tostring(payload.WinnerName or "DRAW")),
+					tostring(payload.WinReason or "FINISH")
+				)
+			end
+			task.delay(3.5, function()
+				if spectateState.Active and spectateState.MatchId == payload.MatchId then
+					leaveSpectateAndReturn()
+				end
+			end)
+		end
 	end
 end)
 
 PvPTelemetry.OnClientEvent:Connect(function(packet: any)
-	if not pvpMatch.Active or pvpMatch.IsPracticeBot or type(packet) ~= "table" then
+	if type(packet) ~= "table" then
+		return
+	end
+	if spectateState.Active and packet.MatchId == spectateState.MatchId then
+		local lane = if packet.Lane == "B" then spectateState.B else spectateState.A
+		lane.TargetDist = tonumber(packet.DistFt) or lane.TargetDist
+		lane.Speed = tonumber(packet.SpeedFtSec) or 0
+		lane.Pitch = tonumber(packet.PitchDeg) or 0
+		lane.Spin = tonumber(packet.Wheelspin) or 0
+		lane.Nos = packet.NosActive == true
+		lane.Backfire = packet.Backfire == true
+		lane.Braking = packet.Braking == true
+		lane.LastAt = os.clock()
+		return
+	end
+	if not pvpMatch.Active or pvpMatch.IsPracticeBot then
 		return
 	end
 	if packet.MatchId ~= pvpMatch.MatchId then
@@ -1795,6 +2390,10 @@ PvPTelemetry.OnClientEvent:Connect(function(packet: any)
 end)
 
 dialogueUi = DialogueUI.Create(playerGui)
+devProfilerUi = DevProfilerUI.Create(playerGui, function()
+	local trk = if activeTrack then (activeTrack.ShortName or activeTrack.Id) else "?"
+	return string.format("%s | %s", tostring(mode), tostring(trk))
+end)
 
 topBarUi = TopBarUI.Create(playerGui, {
 	OnToggleMute = function()
@@ -1803,6 +2402,22 @@ topBarUi = TopBarUI.Create(playerGui, {
 	OnOpenStore = function()
 		SoundController.PlayMenuClick(false)
 		liveOpsUi.OpenModal("STORE", "CASH")
+	end,
+	OnSaveSettings = function(newSettings)
+		task.spawn(function()
+			local ok, res = pcall(function()
+				return UpdateSettings:InvokeServer(newSettings)
+			end)
+			if ok and res and res.Success then
+				if res.Profile then
+					profile = res.Profile
+					syncProfileToUI()
+				end
+				if garageUi then
+					garageUi.ShowToast(res.Message or "Controls & haptics saved!", false)
+				end
+			end
+		end)
 	end,
 })
 
@@ -1863,6 +2478,27 @@ raceHud = RaceHUD.Create(playerGui, {
 						DistanceName = last.DistanceName or "1/4 Mile",
 					})
 				end)
+			elseif last and last.RematchAvailable == true and type(last.MatchId) == "string" then
+				task.spawn(function()
+					local ok, res = pcall(function()
+						return PvPRequestRematch:InvokeServer(last.MatchId)
+					end)
+					if ok and res and res.Success then
+						if not res.Started and pvpUi then
+							pvpUi.ShowToast(res.Message or "Quick Rematch requested!", false)
+						end
+					else
+						-- Rematch expired or opponent left -> fall back to Quick Play or Friends lobby
+						if pvpUi and res and res.Message then
+							pvpUi.ShowToast(res.Message, true)
+						end
+						if last.Mode == "QUICK_PLAY" then
+							enterScreen("PVP", "QUICK_PLAY")
+						else
+							enterScreen("PVP", "FRIENDS")
+						end
+					end
+				end)
 			elseif last and last.Mode == "QUICK_PLAY" then
 				enterScreen("PVP", "QUICK_PLAY")
 				local opts = pvpUi.GetSelectedOptions()
@@ -1909,9 +2545,11 @@ raceHud = RaceHUD.Create(playerGui, {
 				startStoryEvent(raceSession.StoryEvent.Id, raceSession.IsAuto, true)
 			end
 		elseif raceSession.RaceMode == "QUICK_RACE" then
-			startQuickRace(raceSession.Track.Id, raceSession.DistanceName, raceSession.IsAuto)
+			startQuickRace(raceSession.Track.Id, raceSession.DistanceName, raceSession.IsAuto, raceSession.WeatherOverride)
+		elseif raceSession.RaceMode == "GHOST" and raceSession.GhostData then
+			startRaceWithOpponent(raceSession.Opponent, raceSession.Track.Id, raceSession.DistanceName, raceSession.IsAuto, "GHOST", nil, nil, nil, "Default", raceSession.GhostData)
 		else
-			startRace(raceSession.Opponent.Id, raceSession.Track.Id, raceSession.DistanceName, raceSession.IsAuto)
+			startRace(raceSession.Opponent.Id, raceSession.Track.Id, raceSession.DistanceName, raceSession.IsAuto, raceSession.WeatherOverride)
 		end
 	end,
 	OnReturnGarage = function()
@@ -1923,11 +2561,11 @@ raceHud = RaceHUD.Create(playerGui, {
 })
 
 garageUi = GarageUI.Create(playerGui, {
-	OnStartRace = function(oppId, trackId, distName, isAuto)
-		startRace(oppId, trackId, distName, isAuto)
+	OnStartRace = function(oppId, trackId, distName, isAuto, weatherOverride)
+		startRace(oppId, trackId, distName, isAuto, weatherOverride)
 	end,
-	OnStartQuickRace = function(trackId, distName, isAuto)
-		startQuickRace(trackId, distName, isAuto)
+	OnStartQuickRace = function(trackId, distName, isAuto, weatherOverride)
+		startQuickRace(trackId, distName, isAuto, weatherOverride)
 	end,
 	OnStartStoryEvent = function(eventId, isAuto)
 		startStoryEvent(eventId, isAuto, false)
@@ -1971,6 +2609,33 @@ garageUi = GarageUI.Create(playerGui, {
 				garageUi.ShowToast(res.Message or "Abandoned bracket.", false)
 			end
 		end)
+	end,
+	OnRequestTournamentReplays = function()
+		task.spawn(function()
+			local ok, list = pcall(function()
+				return GetTournamentReplays:InvokeServer()
+			end)
+			if ok and type(list) == "table" then
+				savedTournamentReplays = list
+				garageUi.SetTournamentReplays(savedTournamentReplays)
+			end
+		end)
+	end,
+	OnWatchTournamentReplay = function(replay)
+		playTournamentReplay(replay)
+	end,
+	OnRequestGhosts = function(trackId, distName)
+		task.spawn(function()
+			local ok, list = pcall(function()
+				return GetTopGhosts:InvokeServer(trackId, distName)
+			end)
+			if ok and type(list) == "table" and garageUi then
+				garageUi.SetCommunityGhosts(trackId, distName, list)
+			end
+		end)
+	end,
+	OnRaceGhost = function(ghostId, isAuto)
+		startGhostRace(ghostId, isAuto)
 	end,
 	OnSelectTrack = function(trackId)
 		-- Remember track choice without disrupting the menu attract race!
@@ -2212,6 +2877,14 @@ local function handleBackNavigation()
 		SoundController.PlayMenuClick(true)
 		return
 	end
+	if mode == "REPLAY" then
+		stopReplayAndReturn()
+		return
+	end
+	if mode == "SPECTATE" then
+		leaveSpectateAndReturn()
+		return
+	end
 	if mode == "FINISHED" then
 		if raceHud and raceHud.IsResultsVisible() then
 			exitRace(nil)
@@ -2261,17 +2934,20 @@ UserInputService.InputBegan:Connect(function(input, gp)
 		end
 
 		if isActiveDrivingMode() then
-			if kc == Enum.KeyCode.ButtonR2 then
+			if InputResponsive.MatchesAction("Throttle", kc, true) then
 				local z = input.Position.Z
 				padGas = if z > 0.08 then math.clamp((z - 0.08) / 0.92, 0, 1) else 1.0
-			elseif kc == Enum.KeyCode.ButtonR1 or kc == Enum.KeyCode.ButtonA or kc == Enum.KeyCode.DPadUp then
+			elseif InputResponsive.MatchesAction("ShiftUp", kc, true) then
 				doShiftUp()
-			elseif kc == Enum.KeyCode.ButtonL1 or kc == Enum.KeyCode.ButtonX or kc == Enum.KeyCode.DPadDown then
+			elseif InputResponsive.MatchesAction("ShiftDown", kc, true) then
 				doShiftDown()
-			elseif kc == Enum.KeyCode.ButtonL2 then
-				padNosL2 = true
-			elseif kc == Enum.KeyCode.ButtonY then
-				padNosBtn = true
+			elseif InputResponsive.MatchesAction("NOS", kc, true) then
+				if kc == Enum.KeyCode.ButtonY then
+					padNosBtn = true
+				else
+					padNosL2 = true
+				end
+				InputResponsive.TriggerHapticPreset("NOS")
 			end
 			return
 		end
@@ -2307,17 +2983,17 @@ UserInputService.InputBegan:Connect(function(input, gp)
 		return
 	end
 
-	-- KEYBOARD CONTROLS
+	-- KEYBOARD CONTROLS (supports custom remapped Schema v4 Keybinds)
 	if gp then
 		return
 	end
-	if kc == Enum.KeyCode.W or kc == Enum.KeyCode.Up then
+	if InputResponsive.MatchesAction("Throttle", kc, false) then
 		keyGas = true
-	elseif kc == Enum.KeyCode.E or kc == Enum.KeyCode.Right or kc == Enum.KeyCode.LeftShift then
+	elseif InputResponsive.MatchesAction("ShiftUp", kc, false) then
 		doShiftUp()
-	elseif kc == Enum.KeyCode.Q or kc == Enum.KeyCode.Left then
+	elseif InputResponsive.MatchesAction("ShiftDown", kc, false) then
 		doShiftDown()
-	elseif kc == Enum.KeyCode.F or kc == Enum.KeyCode.Space then
+	elseif InputResponsive.MatchesAction("NOS", kc, false) then
 		keyNos = true
 	elseif kc == Enum.KeyCode.M then
 		toggleMute()
@@ -2332,10 +3008,10 @@ UserInputService.InputChanged:Connect(function(input)
 	end
 	local kc = input.KeyCode
 	if isActiveDrivingMode() then
-		if kc == Enum.KeyCode.ButtonR2 then
+		if InputResponsive.MatchesAction("Throttle", kc, true) then
 			local z = input.Position.Z
 			padGas = if z > 0.08 then math.clamp((z - 0.08) / 0.92, 0, 1) else 0.0
-		elseif kc == Enum.KeyCode.ButtonL2 then
+		elseif InputResponsive.MatchesAction("NOS", kc, true) and (kc == Enum.KeyCode.ButtonL2 or kc == Enum.KeyCode.ButtonR2) then
 			padNosL2 = (input.Position.Z > 0.25)
 		end
 	end
@@ -2344,19 +3020,21 @@ end)
 UserInputService.InputEnded:Connect(function(input)
 	local kc = input.KeyCode
 	if isGamepadInput(input) then
-		if kc == Enum.KeyCode.ButtonR2 then
+		if InputResponsive.MatchesAction("Throttle", kc, true) then
 			padGas = 0.0
-		elseif kc == Enum.KeyCode.ButtonL2 then
-			padNosL2 = false
-		elseif kc == Enum.KeyCode.ButtonY then
-			padNosBtn = false
+		elseif InputResponsive.MatchesAction("NOS", kc, true) then
+			if kc == Enum.KeyCode.ButtonY then
+				padNosBtn = false
+			else
+				padNosL2 = false
+			end
 		end
 		return
 	end
 
-	if kc == Enum.KeyCode.W or kc == Enum.KeyCode.Up then
+	if InputResponsive.MatchesAction("Throttle", kc, false) then
 		keyGas = false
-	elseif kc == Enum.KeyCode.F or kc == Enum.KeyCode.Space then
+	elseif InputResponsive.MatchesAction("NOS", kc, false) then
 		keyNos = false
 	end
 end)
@@ -2514,6 +3192,133 @@ RunService.RenderStepped:Connect(function(dt)
 		return
 	end
 
+	if mode == "REPLAY" then
+		local rp = replayState.Replay
+		if not replayState.Active or not rp or type(rp.Samples) ~= "table" or #rp.Samples < 2 then
+			stopReplayAndReturn()
+			return
+		end
+		replayState.Time += clampedDt
+		local samples = rp.Samples
+		local tNow = replayState.Time
+		local sA = samples[1]
+		local sB = samples[#samples]
+		for i = 1, #samples - 1 do
+			if tNow >= (samples[i].t or 0) and tNow <= (samples[i + 1].t or 0) then
+				sA = samples[i]
+				sB = samples[i + 1]
+				break
+			end
+		end
+		if tNow >= (samples[#samples].t or 0) then
+			sA = samples[#samples]
+			sB = samples[#samples]
+		end
+		local span = math.max(0.001, (sB.t or 0) - (sA.t or 0))
+		local alpha = math.clamp((tNow - (sA.t or 0)) / span, 0, 1)
+		local pDist = (sA.pd or 0) + ((sB.pd or 0) - (sA.pd or 0)) * alpha
+		local oDist = (sA.od or 0) + ((sB.od or 0) - (sA.od or 0)) * alpha
+		local pSpeed = ((sA.pm or 0) + ((sB.pm or 0) - (sA.pm or 0)) * alpha) / 0.681818
+		local oSpeed = ((sA.om or 0) + ((sB.om or 0) - (sA.om or 0)) * alpha) / 0.681818
+		local pNos = (sA.pn == 1)
+		replayState.PlayerWheelAngle += (pSpeed / 1.5) * clampedDt
+		replayState.AIWheelAngle += (oSpeed / 1.5) * clampedDt
+
+		local targetCam = math.max(pDist, oDist * 0.6 + pDist * 0.4) + math.clamp(pSpeed * 0.04, 0, 8)
+		camWorldX = camWorldX + (targetCam - camWorldX) * math.min(1, clampedDt * 10)
+		world2D.RenderRace({
+			CamWorldX = camWorldX,
+			TargetDistFt = replayState.TargetDistFt,
+			PlayerDistFt = pDist,
+			PlayerSpeedFtSec = pSpeed,
+			PlayerPitchDeg = if pSpeed > 8 then (if pNos then 3.2 else 1.5) else 0,
+			PlayerWheelAngle = replayState.PlayerWheelAngle,
+			PlayerWheelspin = if tNow < 0.8 and pSpeed > 10 then 0.4 else 0,
+			PlayerBackfire = false,
+			PlayerNosActive = pNos,
+			PlayerBraking = tNow >= replayState.Duration,
+			AIDistFt = oDist,
+			AISpeedFtSec = oSpeed,
+			AIPitchDeg = if oSpeed > 8 then 1.4 else 0,
+			AIWheelAngle = replayState.AIWheelAngle,
+			AIWheelspin = if tNow < 0.8 and oSpeed > 10 then 0.35 else 0,
+			AINosActive = false,
+			AIBraking = tNow >= replayState.Duration,
+			ShakeX = 0,
+			ShakeY = 0,
+			Dt = clampedDt,
+		})
+		if replayState.Time >= replayState.Duration + 1.8 then
+			stopReplayAndReturn()
+		end
+		return
+	end
+
+	if mode == "SPECTATE" then
+		if not spectateState.Active then
+			leaveSpectateAndReturn()
+			return
+		end
+		local nowClk = os.clock()
+		local function stepLane(lane: any)
+			if (nowClk - lane.LastAt) < 0.65 then
+				lane.TargetDist += lane.Speed * clampedDt
+			end
+			lane.Dist = lane.Dist + (lane.TargetDist - lane.Dist) * math.min(1, clampedDt * 16)
+			lane.Wheel += (lane.Speed / 1.5) * clampedDt
+		end
+		stepLane(spectateState.A)
+		stepLane(spectateState.B)
+
+		local focusDist = if spectateState.Focus == "A"
+			then spectateState.A.Dist
+			elseif spectateState.Focus == "B" then spectateState.B.Dist
+			else math.max(spectateState.A.Dist, spectateState.B.Dist)
+		local focusSpeed = if spectateState.Focus == "A"
+			then spectateState.A.Speed
+			elseif spectateState.Focus == "B" then spectateState.B.Speed
+			else math.max(spectateState.A.Speed, spectateState.B.Speed)
+		local targetCam = focusDist + math.clamp(focusSpeed * 0.04, 0, 8.5)
+		camWorldX = camWorldX + (targetCam - camWorldX) * math.min(1, clampedDt * 12)
+
+		if spectateState.TreeStartTime > 0 then
+			local tTree = workspace:GetServerTimeNow() - spectateState.TreeStartTime
+			if tTree >= 2.2 then
+				world2D.SetTreeState(3, true, false)
+			elseif tTree >= 1.7 then
+				world2D.SetTreeState(3, false, false)
+			elseif tTree >= 1.2 then
+				world2D.SetTreeState(2, false, false)
+			elseif tTree >= 0.7 then
+				world2D.SetTreeState(1, false, false)
+			end
+		end
+
+		world2D.RenderRace({
+			CamWorldX = camWorldX,
+			TargetDistFt = spectateState.TargetDistFt,
+			PlayerDistFt = spectateState.A.Dist,
+			PlayerSpeedFtSec = spectateState.A.Speed,
+			PlayerPitchDeg = spectateState.A.Pitch,
+			PlayerWheelAngle = spectateState.A.Wheel,
+			PlayerWheelspin = spectateState.A.Spin,
+			PlayerBackfire = spectateState.A.Backfire,
+			PlayerNosActive = spectateState.A.Nos,
+			PlayerBraking = spectateState.A.Braking,
+			AIDistFt = spectateState.B.Dist,
+			AISpeedFtSec = spectateState.B.Speed,
+			AIPitchDeg = spectateState.B.Pitch,
+			AIWheelAngle = spectateState.B.Wheel,
+			AIWheelspin = spectateState.B.Spin,
+			AINosActive = spectateState.B.Nos,
+			AIBraking = spectateState.B.Braking,
+			ShakeX = 0,
+			ShakeY = 0,
+			Dt = clampedDt,
+		})
+		return
+	end
+
 	-- DRAG RACING MODES (BURNOUT, STAGING, RACING, FINISHED)
 	local throttle = math.clamp(math.max(if (keyGas or uiGas) then 1 else 0, padGas), 0, 1)
 	local nosHeld = (keyNos or uiNos or padNosL2 or padNosBtn)
@@ -2521,6 +3326,9 @@ RunService.RenderStepped:Connect(function(dt)
 
 	if raceSession.BackfireTimer > 0 then
 		raceSession.BackfireTimer = math.max(0, raceSession.BackfireTimer - clampedDt)
+	end
+	if raceSession.ShiftFlashTimer > 0 then
+		raceSession.ShiftFlashTimer = math.max(0, raceSession.ShiftFlashTimer - clampedDt)
 	end
 
 	local renderPlayerDist = sim.DistanceFt
@@ -2713,10 +3521,30 @@ RunService.RenderStepped:Connect(function(dt)
 			end
 		end
 
-		-- Update opponent position: AI curve for solo/practice modes, live telemetry for human PvP!
+		-- Update opponent position: Community Ghost telemetry, AI curve, or live human PvP!
 		if not isHumanPvP then
 			local aiDist, aiSpeed, aiNos, aiSpin = 0, 0, false, 0
-			if raceSession.AIPlan then
+			if raceSession.RaceMode == "GHOST" and raceSession.GhostData and type(raceSession.GhostData.Samples) == "table" and #raceSession.GhostData.Samples >= 2 then
+				local samples = raceSession.GhostData.Samples
+				local tNow = raceSession.ElapsedTime
+				local sA, sB = samples[1], samples[#samples]
+				for i = 1, #samples - 1 do
+					if tNow >= (samples[i].t or 0) and tNow <= (samples[i + 1].t or 0) then
+						sA, sB = samples[i], samples[i + 1]
+						break
+					end
+				end
+				if tNow >= (samples[#samples].t or 0) then
+					sA, sB = samples[#samples], samples[#samples]
+				end
+				local span = math.max(0.001, (sB.t or 0) - (sA.t or 0))
+				local alpha = math.clamp((tNow - (sA.t or 0)) / span, 0, 1)
+				aiDist = (sA.d or 0) + ((sB.d or 0) - (sA.d or 0)) * alpha
+				local gMph = (sA.m or 0) + ((sB.m or 0) - (sA.m or 0)) * alpha
+				aiSpeed = gMph / 0.681818
+				aiNos = (sA.n == 1)
+				aiSpin = if tNow < 0.75 and aiSpeed > 8 then 0.35 else 0
+			elseif raceSession.AIPlan then
 				aiDist, aiSpeed, aiNos, aiSpin = CarPhysics.EvaluateAIAtTime(raceSession.AIPlan, raceSession.ElapsedTime)
 			else
 				aiDist, aiSpeed = CarPhysics.ComputeAIDistance(raceSession.ElapsedTime, raceSession.OpponentET, raceSession.TargetDistFt)
@@ -2754,6 +3582,20 @@ RunService.RenderStepped:Connect(function(dt)
 		renderPlayerSpin = sim.Wheelspin
 		renderPlayerBackfire = sim.RevLimiterHit or (raceSession.BackfireTimer > 0)
 		renderPlayerNos = sim.NosActive
+
+		-- Compact 10Hz telemetry sampler (used by Tournament Finals Replays & Community Ghosts)
+		if raceSession.ElapsedTime - raceSession.LastReplaySampleT >= 0.10 and #raceSession.ReplaySamples < 180 then
+			raceSession.LastReplaySampleT = raceSession.ElapsedTime
+			table.insert(raceSession.ReplaySamples, {
+				t = math.floor(raceSession.ElapsedTime * 100 + 0.5) / 100,
+				pd = math.floor(sim.DistanceFt * 10 + 0.5) / 10,
+				od = math.floor(raceSession.AIDistFt * 10 + 0.5) / 10,
+				pm = math.floor(sim.SpeedFtSec * 0.681818 + 0.5),
+				om = math.floor(raceSession.AISpeedFtSec * 0.681818 + 0.5),
+				pg = sim.Gear,
+				pn = if sim.NosActive then 1 else 0,
+			})
+		end
 
 		-- Check Finish Line!
 		if sim.DistanceFt >= raceSession.TargetDistFt then
@@ -2865,6 +3707,10 @@ RunService.RenderStepped:Connect(function(dt)
 		PlayerBackfire = renderPlayerBackfire,
 		PlayerNosActive = renderPlayerNos,
 		PlayerBraking = renderPlayerBrake,
+		PlayerRPMRatio = if stats.Redline > 0 then (sim.RPM / stats.Redline) else 0,
+		PlayerBoostRatio = if stats.MaxPSI > 0 then math.clamp(sim.BoostPSI / stats.MaxPSI, 0, 1) else 0,
+		PlayerTireTemp = sim.TireTemp,
+		PlayerShiftFlash = raceSession.ShiftFlashTimer > 0,
 		AIDistFt = raceSession.AIDistFt,
 		AISpeedFtSec = raceSession.AISpeedFtSec,
 		AIPitchDeg = renderAIPitch,

@@ -19,8 +19,11 @@ local RetentionService = require(script.Parent:WaitForChild("RetentionService"))
 local MonetizationService = require(script.Parent:WaitForChild("MonetizationService"))
 local LeaderboardService = require(script.Parent:WaitForChild("LeaderboardService"))
 local PvPService = require(script.Parent:WaitForChild("PvPService"))
+local GhostService = require(script.Parent:WaitForChild("GhostService"))
+local AntiCheatService = require(script.Parent:WaitForChild("AntiCheatService"))
 
 local lastRaceTime: { [number]: number } = {}
+local sessionOpponentWins: { [number]: { [string]: number } } = {}
 
 ---------------------------------------------------------------------
 -- SERVER PLAYER HOLDING PAD (Client PixelWorld2D renders the entire 2D pixel world!)
@@ -47,6 +50,7 @@ ensureHoldingPad()
 ---------------------------------------------------------------------
 Players.PlayerAdded:Connect(function(player)
 	ProfileService.LoadProfile(player)
+	AntiCheatService.OnPlayerAdded(player)
 	RetentionService.OnPlayerAdded(player)
 	MonetizationService.OnPlayerAdded(player)
 	PvPService.OnPlayerAdded(player)
@@ -68,8 +72,10 @@ Players.PlayerRemoving:Connect(function(player)
 	StoryService.ClearPlayer(player)
 	RetentionService.OnPlayerRemoving(player)
 	MonetizationService.OnPlayerRemoving(player)
+	AntiCheatService.OnPlayerRemoving(player)
 	ProfileService.ReleaseProfile(player)
 	lastRaceTime[player.UserId] = nil
+	sessionOpponentWins[player.UserId] = nil
 end)
 
 game:BindToClose(function()
@@ -82,6 +88,7 @@ end)
 -- Handle players who joined before script connected
 for _, player in ipairs(Players:GetPlayers()) do
 	ProfileService.GetProfile(player)
+	AntiCheatService.OnPlayerAdded(player)
 	RetentionService.OnPlayerAdded(player)
 	MonetizationService.OnPlayerAdded(player)
 	PvPService.OnPlayerAdded(player)
@@ -130,6 +137,61 @@ UpdateTuning.OnServerInvoke = function(player, tuning)
 	return ShopService.UpdateTuning(player, tuning)
 end
 
+local function isValidKeyCodeName(v: any): boolean
+	if type(v) ~= "string" or #v == 0 or #v > 24 then
+		return false
+	end
+	local ok, item = pcall(function()
+		return (Enum.KeyCode :: any)[v]
+	end)
+	return ok and typeof(item) == "EnumItem"
+end
+
+local UpdateSettings = Remotes:WaitForChild("UpdateSettings") :: RemoteFunction
+UpdateSettings.OnServerInvoke = function(player, payload)
+	if type(payload) ~= "table" then
+		return { Success = false, Message = "Invalid settings payload." }
+	end
+	local profile = ProfileService.GetProfile(player)
+	if type(profile.Settings) ~= "table" then
+		profile.Settings = GameConfig.SCHEMA.CreateDefaultProfile().Settings
+	end
+	if type(payload.HapticsEnabled) == "boolean" then
+		profile.Settings.HapticsEnabled = payload.HapticsEnabled
+	end
+	local bindKeys = { "Throttle", "ShiftUp", "ShiftDown", "NOS" }
+	if type(payload.Keybinds) == "table" then
+		if type(profile.Settings.Keybinds) ~= "table" then
+			profile.Settings.Keybinds = {}
+		end
+		for _, k in ipairs(bindKeys) do
+			local v = payload.Keybinds[k]
+			if isValidKeyCodeName(v) then
+				profile.Settings.Keybinds[k] = v
+			end
+		end
+	end
+	if type(payload.GamepadBinds) == "table" then
+		if type(profile.Settings.GamepadBinds) ~= "table" then
+			profile.Settings.GamepadBinds = {}
+		end
+		for _, k in ipairs(bindKeys) do
+			local v = payload.GamepadBinds[k]
+			if isValidKeyCodeName(v) then
+				profile.Settings.GamepadBinds[k] = v
+			end
+		end
+	end
+	ProfileService.MarkDirty(player)
+	ProfileService.SaveProfile(player)
+	return {
+		Success = true,
+		Message = "Controls & haptics saved!",
+		Settings = ProfileService.DeepCopy(profile.Settings),
+		Profile = ProfileService.DeepCopy(profile),
+	}
+end
+
 local StartTournament = Remotes:WaitForChild("StartTournament") :: RemoteFunction
 StartTournament.OnServerInvoke = function(player, tournamentId)
 	return TournamentService.StartTournament(player, tournamentId)
@@ -145,6 +207,11 @@ AbandonTournament.OnServerInvoke = function(player)
 	return TournamentService.AbandonTournament(player)
 end
 
+local GetTournamentReplays = Remotes:WaitForChild("GetTournamentReplays") :: RemoteFunction
+GetTournamentReplays.OnServerInvoke = function(player)
+	return TournamentService.GetReplays(player)
+end
+
 local StartStoryEvent = Remotes:WaitForChild("StartStoryEvent") :: RemoteFunction
 StartStoryEvent.OnServerInvoke = function(player, eventId)
 	return StoryService.StartEvent(player, eventId)
@@ -153,6 +220,11 @@ end
 local GetStorySeriesState = Remotes:WaitForChild("GetStorySeriesState") :: RemoteFunction
 GetStorySeriesState.OnServerInvoke = function(player)
 	return StoryService.GetSeriesState(player)
+end
+
+local SubmitStoryChoice = Remotes:WaitForChild("SubmitStoryChoice") :: RemoteFunction
+SubmitStoryChoice.OnServerInvoke = function(player, choiceId, optionId)
+	return StoryService.SubmitChoice(player, choiceId, optionId)
 end
 
 -- LiveOps, Retention, Monetization & Leaderboard Remotes
@@ -261,6 +333,47 @@ PvPStartPracticeMatch.OnServerInvoke = function(player, opts)
 	return PvPService.StartPracticeMatch(player, opts)
 end
 
+local PvPRequestRematch = Remotes:WaitForChild("PvPRequestRematch") :: RemoteFunction
+PvPRequestRematch.OnServerInvoke = function(player, matchId)
+	return PvPService.RequestRematch(player, matchId)
+end
+
+-- Phase 11: Community Ghost Replays, Live Spectate & Multiplayer PvP Tournament Lobby
+local SubmitGhostReplay = Remotes:WaitForChild("SubmitGhostReplay") :: RemoteFunction
+SubmitGhostReplay.OnServerInvoke = function(player, payload)
+	return GhostService.SubmitGhostReplay(player, payload)
+end
+
+local GetTopGhosts = Remotes:WaitForChild("GetTopGhosts") :: RemoteFunction
+GetTopGhosts.OnServerInvoke = function(player, trackId, distanceName)
+	return GhostService.GetTopGhosts(trackId, distanceName)
+end
+
+local GetGhostPayload = Remotes:WaitForChild("GetGhostPayload") :: RemoteFunction
+GetGhostPayload.OnServerInvoke = function(player, ghostId)
+	return GhostService.GetGhostPayload(ghostId)
+end
+
+local PvPGetActiveMatches = Remotes:WaitForChild("PvPGetActiveMatches") :: RemoteFunction
+PvPGetActiveMatches.OnServerInvoke = function(player)
+	return PvPService.GetActiveMatches(player)
+end
+
+local PvPJoinSpectate = Remotes:WaitForChild("PvPJoinSpectate") :: RemoteFunction
+PvPJoinSpectate.OnServerInvoke = function(player, matchId)
+	return PvPService.JoinSpectate(player, matchId)
+end
+
+local PvPLeaveSpectate = Remotes:WaitForChild("PvPLeaveSpectate") :: RemoteFunction
+PvPLeaveSpectate.OnServerInvoke = function(player)
+	return PvPService.LeaveSpectate(player)
+end
+
+local PvPTourneyAction = Remotes:WaitForChild("PvPTourneyAction") :: RemoteFunction
+PvPTourneyAction.OnServerInvoke = function(player, action, opts)
+	return PvPService.HandleTourneyAction(player, action, opts)
+end
+
 local SubmitRaceResult = Remotes:WaitForChild("SubmitRaceResult") :: RemoteFunction
 SubmitRaceResult.OnServerInvoke = function(player, payload: any)
 	local now = os.clock()
@@ -309,13 +422,13 @@ SubmitRaceResult.OnServerInvoke = function(player, payload: any)
 
 	-- Enforce server-authoritative track, distance, and opponent for Tournament & Story races!
 	if isTournament then
-		local heat, bracket = TournamentService.GetCurrentPlayerHeat(player)
-		if not heat or not bracket or not heat.B then
+		local heat, bracket, oppEntrant = TournamentService.GetCurrentPlayerHeat(player)
+		if not heat or not bracket or not oppEntrant then
 			return { Success = false, Message = "No active tournament heat." }
 		end
 		track = GameConfig.GetTrackById(bracket.TrackId)
 		distName = bracket.DistanceName
-		opp = GameConfig.GetOpponentById(tostring(heat.B.OpponentId or "rookie"))
+		opp = GameConfig.GetOpponentById(tostring(oppEntrant.OpponentId or "rookie"))
 	elseif isStory then
 		local ev = StoryService.GetActiveEvent(player)
 		if not ev or ev.Id ~= storyEventId then
@@ -324,6 +437,11 @@ SubmitRaceResult.OnServerInvoke = function(player, payload: any)
 		track = GameConfig.GetTrackById(ev.TrackId)
 		distName = ev.DistanceName
 		opp = GameConfig.GetOpponentById(ev.OpponentId)
+	else
+		-- Apply optional solo weather override (e.g. Rain -15% grip) server-authoritatively before AntiCheat!
+		if type(payload.WeatherOverride) == "string" then
+			track = GameConfig.ResolveTrackWithWeather(track, payload.WeatherOverride)
+		end
 	end
 
 	local distFt = GameConfig.TRACK.DISTANCES[distName] or 1320
@@ -335,41 +453,93 @@ SubmitRaceResult.OnServerInvoke = function(player, payload: any)
 	local perfectShifts = math.clamp(math.floor(tonumber(payload.PerfectShifts) or 0), 0, 14)
 	local falseStart = payload.FalseStart == true
 
-	-- Sanity check against active car's physical capability on this track & distance
+	-- Anti-Cheat v2: Dynamic CarPhysics multi-split validation (30ft / 60ft / 100ft / FinishET / TrapMPH)
 	local stats = CarPhysics.ComputeStats(profile)
-	local minValidET = CarPhysics.EstimateMinValidET(stats, distFt, track)
-	if playerET < minValidET * 0.75 then
-		playerET = minValidET
+	local acResult = AntiCheatService.ValidateRun(player, stats, slot.Tuning, track, distFt, {
+		PlayerET = playerET,
+		ReactionTime = reactionTime,
+		ThirtyFt = tonumber(payload.ThirtyFt),
+		SixtyFt = sixtyFt,
+		HundredFt = tonumber(payload.HundredFt),
+		TrapMPH = trapMPH,
+		PerfectShifts = perfectShifts,
+		FalseStart = falseStart,
+		StagingDurationSec = tonumber(payload.StagingDurationSec),
+	})
+
+	if acResult.Rejected then
+		warn(
+			string.format(
+				"[AntiCheat] Rejected solo run from %s (score=%d): %s",
+				player.Name,
+				acResult.SuspicionScore,
+				table.concat(acResult.Reasons, "; ")
+			)
+		)
+		return {
+			Success = true,
+			Won = false,
+			Reward = 0,
+			BaseReward = 0,
+			ShiftBonus = 0,
+			NewRecord = false,
+			AntiCheatRejected = true,
+			Message = "Run rejected by telemetry verification.",
+			Profile = ProfileService.DeepCopy(profile),
+			RetentionState = RetentionService.GetState(player),
+			MonetizationState = MonetizationService.GetState(player),
+		}
 	end
 
 	local won = (not falseStart) and (playerET <= oppET)
 	local distScale = GameConfig.TRACK.DISTANCE_REWARD_SCALE[distName] or 1.0
-	local shiftBonus = perfectShifts * 120
+	local shiftBonus = if won then (perfectShifts * 120) else 0
 	local totalReward = 0
+	local farmScale = 1.0
 	local tournamentOutcome: any = nil
 	local storyOutcome: any = nil
 
 	if isTournament then
-		tournamentOutcome = TournamentService.RecordHeatResult(player, won, playerET, oppET)
-		if tournamentOutcome then
-			totalReward = (tournamentOutcome.TournamentPayout or 0) + (if won then shiftBonus else math.floor(shiftBonus * 0.5))
+		tournamentOutcome = TournamentService.RecordHeatResult(player, won, playerET, oppET, payload.ReplaySamples)
+		if tournamentOutcome and won then
+			totalReward = (tournamentOutcome.TournamentPayout or 0) + shiftBonus
 		end
 	elseif isStory then
-		storyOutcome = StoryService.RecordResult(player, storyEventId, won, playerET, reactionTime, sixtyFt, trapMPH, falseStart)
+		storyOutcome = StoryService.RecordResult(player, storyEventId, won, playerET, reactionTime, sixtyFt, trapMPH, falseStart, perfectShifts)
 		if storyOutcome then
 			won = storyOutcome.HeatPassed == true
-			totalReward = (storyOutcome.CashPayout or 0) + (if won then shiftBonus else math.floor(shiftBonus * 0.5))
+			shiftBonus = if won then (perfectShifts * 120) else 0
+			if won then
+				totalReward = (storyOutcome.CashPayout or 0) + shiftBonus
+			end
 		end
 	else
-		local rawBase = if isQuickRace
-			then math.max(1200, math.floor((stats.Rating ^ 1.38) * 2.15 / 50 + 0.5) * 50)
-			else opp.Reward
-		local baseReward = math.floor(rawBase * distScale)
 		if won then
+			local rawBase = if isQuickRace
+				then GameConfig.ComputeQuickRaceBaseReward(stats.Rating)
+				else opp.Reward
+			if not isQuickRace then
+				local oppMap = sessionOpponentWins[player.UserId]
+				if not oppMap then
+					oppMap = {}
+					sessionOpponentWins[player.UserId] = oppMap
+				end
+				local priorWins = oppMap[opp.Id] or 0
+				farmScale = GameConfig.ComputeFarmScale(priorWins, stats.Rating, opp.Rating or 150)
+				oppMap[opp.Id] = priorWins + 1
+			end
+			local baseReward = math.floor(rawBase * distScale * farmScale)
 			totalReward = baseReward + shiftBonus
 		else
-			totalReward = math.floor(baseReward * 0.25) + math.floor(shiftBonus * 0.5)
+			-- Losses earn $0 cash
+			totalReward = 0
+			shiftBonus = 0
 		end
+	end
+
+	-- Apply per-race base cash cap BEFORE Gamepass & Boost multipliers (skip capping big tournament prize pools)
+	if not isTournament and totalReward > GameConfig.ECONOMY.MAX_BASE_RACE_REWARD then
+		totalReward = GameConfig.ECONOMY.MAX_BASE_RACE_REWARD
 	end
 
 	if won then
@@ -397,7 +567,14 @@ SubmitRaceResult.OnServerInvoke = function(player, payload: any)
 	local doubleCashMult = if MonetizationService.HasPass(profile, "DoubleCash") then 2.0 else 1.0
 	local timedBoostMult = if MonetizationService.IsCashBoostActive(profile) then 2.0 else 1.0
 	local additiveMult = 1.0 + winStreakBonus + friendBonus + vipBonus
-	local finalReward = math.floor(totalReward * additiveMult * doubleCashMult * timedBoostMult + 0.5)
+	local finalReward = if won then math.floor(totalReward * additiveMult * doubleCashMult * timedBoostMult + 0.5) else 0
+
+	-- Jump-Start Fine ($200 deducted on false start, clamped so Cash never goes negative)
+	local jumpStartFine = 0
+	if falseStart then
+		jumpStartFine = math.min(math.max(0, profile.Cash or 0), GameConfig.ECONOMY.JUMP_START_FINE)
+		profile.Cash = math.max(0, (profile.Cash or 0) - jumpStartFine)
+	end
 
 	profile.Cash += finalReward
 
@@ -478,6 +655,7 @@ SubmitRaceResult.OnServerInvoke = function(player, payload: any)
 		Reward = finalReward,
 		BaseReward = totalReward,
 		ShiftBonus = shiftBonus,
+		JumpStartFine = jumpStartFine,
 		NewRecord = newRecord,
 		TournamentOutcome = tournamentOutcome,
 		StoryOutcome = storyOutcome,
@@ -486,6 +664,7 @@ SubmitRaceResult.OnServerInvoke = function(player, payload: any)
 			WinStreakPct = math.floor(winStreakBonus * 100 + 0.5),
 			FriendPct = math.floor(friendBonus * 100 + 0.5),
 			VipPct = math.floor(vipBonus * 100 + 0.5),
+			FarmScalePct = math.floor(farmScale * 100 + 0.5),
 			DoubleCash = doubleCashMult > 1.0,
 			TimedBoost = timedBoostMult > 1.0,
 			SeasonXP = retProg.SeasonXPGained,

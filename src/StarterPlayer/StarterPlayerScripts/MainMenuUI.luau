@@ -832,9 +832,9 @@ function MainMenuUI.Create(playerGui: PlayerGui, callbacks: MainMenuCallbacks)
 		playList.Padding = UDim.new(0, gap)
 
 		for _, b in ipairs({ playBtn, garageBtn, shopBtn, storyBtn, raceNowBtn, pvpBtn }) do
-			b.Size = UDim2.new(1, 0, 0, btnH)
+			b.Size = UDim2.new(1, 0, 0, math.max(InputResponsive.MIN_TOUCH_TARGET, btnH))
 		end
-		backBtn.Size = UDim2.new(0.66, 0, 0, if st.IsCompact and not st.IsPortrait then 36 else 42)
+		backBtn.Size = UDim2.new(0.66, 0, 0, if st.IsTouchDevice then 44 elseif st.IsCompact and not st.IsPortrait then 36 else 44)
 
 		-- Title sizing
 		local titleW = math.clamp(sw - 24, 280, 680)
